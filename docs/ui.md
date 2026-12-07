@@ -72,7 +72,7 @@ The sidebar rail spans the full page height above 980 px: the navigation block i
 - All fetch helpers throw `ApiError` with `status` and `issues`; forms show `ErrorNotice` with the issue list.
 - A failed initial load renders `LoadError` with Retry, never an empty state or an endless skeleton. Empty states are reserved for successful zero-result responses.
 - Overview counts only `health === "healthy"` as healthy. Unverified and auto-disabled providers are reported separately; zero-traffic rates and latencies render as `—`, not `0%`/`0ms`.
-- Firecrawl providers expose a credit snapshot from the `/v2/team/credit-usage` probe. `CreditBadge` shows remaining credits in the route board and provider table; the badge tooltip carries the plan size, reset date, and last check time. Zero credits render as bad; the last tenth of the plan renders as a warning.
+- Firecrawl providers expose a credit snapshot from the `/v2/team/credit-usage` probe. `CreditBadge` shows remaining credits in the route board and provider table; the badge tooltip carries the plan size, reset date, and last check time. Zero credits render as bad; the last tenth of the plan renders as a warning. Standby rows also state the credit reset date inline when `creditsPeriodEnd` is known, so a quota-disabled Firecrawl provider shows when it can recover without opening the tooltip.
 - OpenCode providers expose a billing snapshot from the Console probe. Without a balance, `CreditBadge` shows the **web-search spend** for the configured usage range (`$X / 30d`); the tooltip lists the web-search spend + request count, available balance, and billing mode. The provider test panel's Billing row shows the same web-search figure. The workspace total spend is deliberately not displayed (it includes inference this router does not cause).
 
 ### Design system
@@ -106,7 +106,7 @@ The sidebar rail spans the full page height above 980 px: the navigation block i
 - `Dialog` uses Radix Dialog with overlay, title, description, body, footer; `wide` for provider/log detail.
 - `Field` wraps label, control, and help text; inputs use `.input`, `.select`, `.textarea`.
 - `ProviderTypeMark` is the only place that maps type → icon.
-- `RouteBoard` is the signature element: priority box, provider identity, live badge, metrics, Firecrawl credit badge, health badge; standby lane below a labeled divider. Primary rows expose reorder controls, standby rows expose a probe action, and the empty-primary warning states whether last-resort failover is on.
+- `RouteBoard` is the signature element: priority box, provider identity, live badge, metrics, Firecrawl credit badge, health badge; standby lane below a labeled divider. Primary rows expose reorder controls, standby rows expose a probe action and the Firecrawl credit reset date, and the empty-primary warning states whether last-resort failover is on.
 - `LoadError` is the failed-initial-load state. It carries `role="alert"` and a Retry action; do not use `ErrorNotice` as a substitute for a missing surface.
 - Toggle buttons use `aria-pressed`; Access tabs use `role="tablist"`/`role="tab"` with `aria-selected`.
 - Empty states teach the next action (add provider, send a request) instead of saying “nothing here”. Overview’s add-provider actions open the provider form, not just the Providers page.

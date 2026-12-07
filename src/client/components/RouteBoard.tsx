@@ -1,6 +1,6 @@
-import { ArrowDown, ArrowRight, ArrowUp, Ban, Clock3, FlaskConical } from "lucide-react";
+import { ArrowDown, ArrowRight, ArrowUp, Ban, CalendarClock, Clock3, FlaskConical } from "lucide-react";
 import type { Provider } from "../lib/api";
-import { formatDuration, formatPercent, formatRelative, truncate } from "../lib/format";
+import { formatDate, formatDuration, formatPercent, formatRelative, truncate } from "../lib/format";
 import { CreditBadge, HealthBadge, ProviderTypeMark } from "./status";
 import { Badge, Button, EmptyState } from "./ui";
 
@@ -147,6 +147,12 @@ export function RouteBoard({
                   {provider.lastError ? (
                     <p className="mt-0.5 max-w-[420px] text-[10px] leading-relaxed text-bad/90">
                       {truncate(provider.lastError, 120)}
+                    </p>
+                  ) : null}
+                  {provider.type === "firecrawl" && provider.creditsPeriodEnd ? (
+                    <p className="mt-0.5 flex items-center gap-1.5 text-[10px] text-warn">
+                      <CalendarClock size={10} />
+                      Credits reset {formatDate(provider.creditsPeriodEnd)}
                     </p>
                   ) : null}
                 </div>

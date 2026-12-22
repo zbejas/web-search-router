@@ -375,7 +375,7 @@ export const opencodeAdapter: ProviderAdapter = {
       "Enable Hosted Web Search for the workspace in OpenCode Console before adding the provider.",
       "Each successful search costs $0.01 and returns at most eight results.",
       "Billing reads the workspace usage summary; the credit balance is shown only when the key can read Billing.",
-      "Health probes use the free usage summary by default. Set probeMode to search to test the paid search path.",
+      "Healthy providers refresh with the free usage summary. Unhealthy providers and manual tests use the paid search path to verify recovery.",
       "Set config.orgId to send x-org-id when the key can access more than one workspace.",
     ],
   },
@@ -517,48 +517,59 @@ export const opencodeAdapter: ProviderAdapter = {
     const timeout = settings.routing.probeTimeoutMs;
     const mode = config.probeMode ?? "usage";
 
-    if (mode !== "search") {
-      const [usage, status] = await Promise.all([
+    const probeSearchPath = async (): Promise<ProbeResult> => {
+      const [result, usage, status] = await Promise.all([
+        runSearchProbe(provider, config, settings),
         fetchUsageSummary(provider, config, timeout),
         fetchBillingStatus(provider, config, timeout),
       ]);
       const billing = combineBilling(usage, status);
-      if (usage.ok) {
-        return {
-          ok: true,
-          statusCode: usage.statusCode,
-          latencyMs: usage.latencyMs,
-          body: usage.body,
-          error: null,
-          hint: null,
-          failureKind: null,
-          billing: billing ?? undefined,
-        };
-      }
-      if (usage.failureKind !== "auth" && usage.failureKind !== "client") {
-        return {
-          ok: false,
-          statusCode: usage.statusCode,
-          latencyMs: usage.latencyMs,
-          body: usage.body,
-          error: usage.error,
-          hint: hintForStatus(usage.statusCode ?? 0, "OpenCode"),
-          failureKind: usage.failureKind,
-          billing: billing ?? undefined,
-        };
-      }
-      // A key or deployment may not expose the usage summary. Fall back to the
-      // search probe rather than marking a working provider unhealthy.
-      const result = await runSearchProbe(provider, config, settings);
       return billing ? { ...result, billing } : result;
+    };
+
+    if (mode === "search") {
+      return probeSearchPath();
     }
 
-    const [result, usage, status] = await Promise.all([
-      runSearchProbe(provider, config, settings),
+    // The usage summary can succeed while Hosted Web Search rejects paid
+    // searches with 402. Free usage probes are fine for healthy billing
+    // refreshes, but recovery must prove the search path actually works.
+    if (provider.health === "unhealthy") {
+      return probeSearchPath();
+    }
+
+    const [usage, status] = await Promise.all([
       fetchUsageSummary(provider, config, timeout),
       fetchBillingStatus(provider, config, timeout),
     ]);
     const billing = combineBilling(usage, status);
+    if (usage.ok) {
+      return {
+        ok: true,
+        statusCode: usage.statusCode,
+        latencyMs: usage.latencyMs,
+        body: usage.body,
+        error: null,
+        hint: null,
+        failureKind: null,
+        billing: billing ?? undefined,
+      };
+    }
+    if (usage.failureKind !== "auth" && usage.failureKind !== "client") {
+      return {
+        ok: false,
+        statusCode: usage.statusCode,
+        latencyMs: usage.latencyMs,
+        body: usage.body,
+        error: usage.error,
+        hint: hintForStatus(usage.statusCode ?? 0, "OpenCode"),
+        failureKind: usage.failureKind,
+        billing: billing ?? undefined,
+      };
+    }
+    // A key or deployment may not expose the usage summary. Fall back to the
+    // search probe rather than marking a working provider unhealthy.
+    const result = await runSearchProbe(provider, config, settings);
     return billing ? { ...result, billing } : result;
   },
 };

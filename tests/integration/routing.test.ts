@@ -305,12 +305,12 @@ describe("priority routing and failover", () => {
     }
   });
 
-  test("quota failures disable the provider and fail over", async () => {
+  test("quota failures disable the provider on the first attempt and fail over", async () => {
     const ctx = await createTestContext();
     const primary = startMockUpstream();
     const secondary = startMockUpstream();
     try {
-      ctx.runtime.settings.update({ routing: { failureThreshold: 1 } });
+      expect(ctx.runtime.settings.get().routing.failureThreshold).toBe(3);
       await addProvider(ctx, {
         id: "primary",
         type: "firecrawl",
@@ -327,7 +327,9 @@ describe("priority routing and failover", () => {
       const response = await search(ctx);
       expect(response.status).toBe(200);
       expect(response.headers.get("x-router-provider")).toBe("secondary");
-      expect((await ctx.runtime.providers.getPublic("primary"))?.health).toBe("unhealthy");
+      const state = await ctx.runtime.providers.getPublic("primary");
+      expect(state?.health).toBe("unhealthy");
+      expect(state?.consecutiveFailures).toBe(1);
     } finally {
       primary.close();
       secondary.close();

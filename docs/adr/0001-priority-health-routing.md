@@ -19,8 +19,8 @@ Implementation rules:
 - Auto-disabled providers (`health = unhealthy`) are excluded from the primary phase but can be retried as `lastResort` when `routing.lastResortEnabled` is true.
 - Manually disabled providers (`enabled = false`) are excluded from every phase and are never probed.
 - `ProviderStore.recordFailure()` increments a counter only for `network`, `timeout`, `auth`, `quota`, `rate_limit`, `server`, and `invalid_response`. Client `4xx` errors do not count; `404`/`405` fail over but do not count.
-- `routing.failureThreshold` consecutive failures marks a provider `unhealthy`.
-- `HealthService` probes unhealthy/unknown providers every `routing.healthCheckIntervalSeconds` (per-provider override allowed). A successful probe marks it healthy when `routing.autoRecoverEnabled` is true.
+- `routing.failureThreshold` consecutive failures marks a provider `unhealthy`. Quota failures are a proven state and mark it `unhealthy` immediately.
+- `HealthService` probes unhealthy/unknown providers every `routing.healthCheckIntervalSeconds` (per-provider override allowed). A successful probe marks it healthy when `routing.autoRecoverEnabled` is true. Recovery probes must exercise the failing capability; an unhealthy OpenCode provider is probed through the paid search path even in `usage` mode.
 - Manual tests use `forceRecover` so a successful test repairs health even if automatic recovery is off, but never re-enables `enabled = false`.
 - `routing.requestTimeoutMs` bounds each attempt; `routing.totalTimeoutMs` bounds the whole failover chain.
 - Every request writes one log row with the attempt chain.

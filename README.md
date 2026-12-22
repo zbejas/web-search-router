@@ -49,10 +49,10 @@ Web Search Router puts one stable endpoint in front of all of them:
 - **Automatic failover.** Provider-caused failures move to the next eligible
   provider. Client `4xx` errors pass through without disabling anyone.
 - **Self-healing health.** After `failureThreshold` consecutive failures a provider
-  is auto-disabled. Probes run every `healthCheckIntervalSeconds`; a successful probe
-  re-enables it. A probe that reads an exhausted Firecrawl credit balance disables the
-  provider immediately instead of waiting for the threshold. Manual disable is always
-  respected.
+  is auto-disabled. Quota failures (402 or an exhausted Firecrawl credit balance)
+  disable it immediately instead of waiting for the threshold. Probes run every
+  `healthCheckIntervalSeconds`; a successful probe re-enables it. Manual disable is
+  always respected.
 - **Last-resort routing.** If every healthy provider fails, auto-disabled providers
   can be retried once before the router returns an error.
 - **Firecrawl-compatible surface.** `/v1/*` and `/v2/*` preserve native shapes.

@@ -22,11 +22,13 @@ export interface MockUpstream {
   healthMode: "ok" | "fail";
   billingAccess: "ok" | "forbidden";
   usageAccess: "ok" | "forbidden";
+  opencodeSearchMode: MockMode;
   creditsRemaining: number;
   setMode: (mode: MockMode) => void;
   setHealthMode: (mode: "ok" | "fail") => void;
   setBillingAccess: (mode: "ok" | "forbidden") => void;
   setUsageAccess: (mode: "ok" | "forbidden") => void;
+  setOpencodeSearchMode: (mode: MockMode) => void;
   setCredits: (credits: number) => void;
   close: () => void;
 }
@@ -53,6 +55,7 @@ export function startMockUpstream(port = 0): MockUpstream {
     healthMode: "ok" as "ok" | "fail",
     billingAccess: "ok" as "ok" | "forbidden",
     usageAccess: "ok" as "ok" | "forbidden",
+    opencodeSearchMode: "ok" as MockMode,
     creditsRemaining: 1_000,
   };
 
@@ -133,7 +136,8 @@ export function startMockUpstream(port = 0): MockUpstream {
       }
 
       if (url.pathname === "/console/api/websearch") {
-        if (state.mode !== "ok") return failureResponse(state.mode);
+        const searchMode = state.mode !== "ok" ? state.mode : state.opencodeSearchMode;
+        if (searchMode !== "ok") return failureResponse(searchMode);
         return Response.json({
           providerID: "opencode",
           results: [
@@ -278,6 +282,12 @@ export function startMockUpstream(port = 0): MockUpstream {
     set usageAccess(value: "ok" | "forbidden") {
       state.usageAccess = value;
     },
+    get opencodeSearchMode() {
+      return state.opencodeSearchMode;
+    },
+    set opencodeSearchMode(value: MockMode) {
+      state.opencodeSearchMode = value;
+    },
     get creditsRemaining() {
       return state.creditsRemaining;
     },
@@ -295,6 +305,9 @@ export function startMockUpstream(port = 0): MockUpstream {
     },
     setUsageAccess: (mode) => {
       state.usageAccess = mode;
+    },
+    setOpencodeSearchMode: (mode) => {
+      state.opencodeSearchMode = mode;
     },
     setCredits: (credits) => {
       state.creditsRemaining = credits;

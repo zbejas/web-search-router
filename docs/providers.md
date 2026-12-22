@@ -118,7 +118,7 @@ Create/update payloads accept `id`, `name`, `type`, `baseUrl`, `apiKey`, `priori
 - Returns at most eight results; larger `limit` values are clamped to eight.
 - Error bodies use `{"_tag":"Unauthorized"}` or `{"_tag":"BadRequest"}`; the adapter reports them as `OpenCode returned <status> (<tag>)`.
 - Enable **Hosted Web Search** for the workspace in OpenCode Console first. Each successful search costs $0.01.
-- `probeMode`: `"usage"` (default) uses the free usage summary as the liveness check and does not call the search endpoint; `"search"` issues a one-result paid search. If the usage summary returns `401`/`403`/`4xx`, the adapter falls back to the search probe so a key without Usage read can still be healthy.
+- `probeMode`: `"usage"` (default) uses the free usage summary as the liveness check for healthy and unknown providers and does not call the search endpoint. An unhealthy provider is probed through a one-result paid search instead, because the usage summary can succeed while Hosted Web Search returns `402`; a successful recovery probe therefore costs $0.01. `"search"` always issues a one-result paid search. If the usage summary returns `401`/`403`/`4xx`, the adapter falls back to the search probe so a key without Usage read can still be healthy.
 - `usageRange`: window for spend reporting; one of `24h`, `7d`, `30d` (default), or `all`.
 
 #### Billing
@@ -274,7 +274,7 @@ interface ProviderAdapter {
 - **Base URLs never include `/v1` or `/v2`.** Paths are appended by the adapter or preserved from the incoming request. Trailing slashes are stripped by the provider store.
 - **Firecrawl self-hosted may not expose team/billing routes.** `probeMode: "auto"` falls back to `/v0/health/readiness` when credit usage returns `404`.
 - **Firecrawl probes do not validate auth in readiness mode.** Use `probeMode: "auto"`/`"credit"` with a Cloud key so the credit endpoint validates the key; a bad key will fail the probe.
-- **DeepSeek probes and OpenCode search probes cost money.** A one-result search is billed if successful. OpenCode bills $0.01 per successful search. Use DeepSeek `probeMode: "models"` or OpenCode `probeMode: "usage"` for a free auth check.
+- **DeepSeek probes and OpenCode search probes cost money.** A one-result search is billed if successful. OpenCode bills $0.01 per successful search. Use DeepSeek `probeMode: "models"` or OpenCode `probeMode: "usage"` for a free auth check while the provider is healthy or unknown; unhealthy OpenCode providers are probed through search so a passing usage check cannot re-enable a provider whose paid search path returns `402`.
 - **Generic preset mapping is path-based, not schema-based.** If a provider changes its response shape, update `resultsPath`/`fields`; no code change is needed.
 - **A generic provider with no `search` config is rejected.** Use the `custom` preset or send a complete `search` object.
 - **Capabilities are derived from the adapter, not from config.** Changing `config` does not make a search-only provider handle scrape.

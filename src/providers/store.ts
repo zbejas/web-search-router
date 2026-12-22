@@ -401,8 +401,12 @@ export class ProviderStore {
     if (!existing) return null;
 
     const failures = existing.consecutiveFailures + 1;
+    // Quota errors are a proven hard state, not a transient sample: retrying
+    // cannot restore an exhausted balance, so leave rotation immediately.
+    const provenFailure = kind === "quota";
     const shouldDisable =
-      failures >= settings.routing.failureThreshold && existing.health !== "unhealthy";
+      (provenFailure || failures >= settings.routing.failureThreshold) &&
+      existing.health !== "unhealthy";
     const health = shouldDisable ? "unhealthy" : existing.health;
     const now = nowIso();
 

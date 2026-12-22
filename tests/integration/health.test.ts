@@ -262,6 +262,74 @@ describe("health service", () => {
     }
   });
 
+  test("OpenCode does not recover while paid search returns 402 even if usage succeeds", async () => {
+    const ctx = await createTestContext();
+    const upstream = startMockUpstream();
+    try {
+      await addProvider(ctx, upstream.url, {
+        id: "opencode",
+        type: "opencode",
+        apiKey: "oc_sk_test",
+      });
+
+      const first = await ctx.runtime.health.runDueChecks({ force: true });
+      expect(first[0]?.ok).toBe(true);
+      expect((await ctx.runtime.providers.getPublic("opencode"))?.health).toBe("healthy");
+      expect(
+        upstream.requests.some((entry) => entry.path === "/console/api/websearch"),
+      ).toBe(false);
+
+      upstream.setOpencodeSearchMode("fail402");
+      const failed = await request(ctx.app, "/v2/search", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ query: "hello", limit: 1 }),
+      });
+      expect(failed.status).toBe(502);
+      const disabled = await ctx.runtime.providers.getPublic("opencode");
+      expect(disabled?.health).toBe("unhealthy");
+      expect(disabled?.consecutiveFailures).toBe(1);
+      expect(disabled?.lastStatusCode).toBe(402);
+      expect(
+        (await ctx.runtime.providers.events("opencode")).some(
+          (event) => event.event === "auto_disabled",
+        ),
+      ).toBe(true);
+
+      const autoEnabledCount = async () =>
+        (
+          await ctx.runtime.providers.events("opencode")
+        ).filter((event) => event.event === "auto_enabled").length;
+      const initialAutoEnabled = await autoEnabledCount();
+      const websearchRequests = () =>
+        upstream.requests.filter((entry) => entry.path === "/console/api/websearch").length;
+      const beforeProbe = websearchRequests();
+      const stuck = await ctx.runtime.health.runDueChecks({ force: true });
+      expect(stuck[0]?.ok).toBe(false);
+      expect(stuck[0]?.failureKind).toBe("quota");
+      expect(websearchRequests()).toBe(beforeProbe + 1);
+      expect((await ctx.runtime.providers.getPublic("opencode"))?.health).toBe("unhealthy");
+      expect(await autoEnabledCount()).toBe(initialAutoEnabled);
+
+      upstream.setOpencodeSearchMode("ok");
+      const recovered = await ctx.runtime.health.runDueChecks({ force: true });
+      expect(recovered[0]?.ok).toBe(true);
+      expect((await ctx.runtime.providers.getPublic("opencode"))?.health).toBe("healthy");
+      expect(await autoEnabledCount()).toBeGreaterThan(initialAutoEnabled);
+
+      const healthyChecks = websearchRequests();
+      ctx.runtime.db
+        .prepare("UPDATE providers SET last_checked_at = datetime('now', '-1 hour') WHERE id = ?")
+        .run("opencode");
+      const refreshed = await ctx.runtime.health.runDueChecks();
+      expect(refreshed.length).toBe(1);
+      expect(websearchRequests()).toBe(healthyChecks);
+    } finally {
+      upstream.close();
+      ctx.close();
+    }
+  });
+
   test("refreshes OpenCode billing on the health interval with the free usage probe", async () => {
     const ctx = await createTestContext();
     const upstream = startMockUpstream();

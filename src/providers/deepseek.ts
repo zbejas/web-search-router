@@ -164,6 +164,7 @@ export const deepseekAdapter: ProviderAdapter = {
         failureKind: null,
         error: null,
         searchResponse,
+        costUsd: 0.00075,
       };
     } catch (error) {
       const message = error instanceof Error ? error.message : "Network error";

@@ -152,6 +152,76 @@ describe("settings and logs API", () => {
     }
   });
 
+  test("captures credits, cost, and joined key metadata in logs", async () => {
+    const ctx = await createTestContext();
+    const upstream = startMockUpstream();
+    try {
+      await addFirecrawl(ctx, upstream.url);
+      const keyResponse = await request(ctx.app, "/api/keys", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "log-key", scopes: ["*"] }),
+      });
+      expect(keyResponse.status).toBe(201);
+      const created = (await keyResponse.json()) as {
+        id: string;
+        key: string;
+        keyPrefix: string;
+      };
+
+      const v2 = await request(ctx.app, "/v2/search", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${created.key}`,
+        },
+        body: JSON.stringify({ query: "credits" }),
+      });
+      expect(v2.status).toBe(200);
+      expect(((await v2.json()) as { creditsUsed: number }).creditsUsed).toBe(2);
+
+      const bridge = await request(ctx.app, "/api/search", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${created.key}`,
+        },
+        body: JSON.stringify({ query: "bridge credits" }),
+      });
+      expect(bridge.status).toBe(200);
+      expect(((await bridge.json()) as { creditsUsed: number }).creditsUsed).toBe(2);
+
+      const logs = await request(ctx.app, "/api/logs?limit=10");
+      expect(logs.status).toBe(200);
+      const rows = ((await logs.json()) as { rows: LogEntry[] }).rows;
+      expect(rows.length).toBe(2);
+      for (const row of rows) {
+        expect(row.creditsUsed).toBe(2);
+        expect(row.costUsd).toBeNull();
+        expect(row.keyName).toBe("log-key");
+        expect(row.keyPrefix).toBe(created.keyPrefix);
+        expect(row.keyUsername).toBe("system");
+      }
+
+      upstream.setMode("fail500");
+      const failed = await request(ctx.app, "/v2/search", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${created.key}`,
+        },
+        body: JSON.stringify({ query: "failure" }),
+      });
+      expect(failed.status).toBe(502);
+      const failedLog = ctx.runtime.logger.query({ limit: 1 }).rows[0];
+      expect(failedLog?.creditsUsed).toBeNull();
+      expect(failedLog?.costUsd).toBeNull();
+    } finally {
+      upstream.close();
+      ctx.close();
+    }
+  });
+
   test("health endpoint reports down with 503 when all providers are unhealthy", async () => {
     const ctx = await createTestContext();
     try {

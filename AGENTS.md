@@ -13,6 +13,7 @@ Web Search Router is a Bun/Elysia + React + SQLite service. Read the owner doc b
 | Change the dashboard | [`docs/ui.md`](docs/ui.md), [`docs/design.md`](docs/design.md) | `src/client/`, `tests/e2e/dashboard.spec.ts` |
 | Change auth, users, or API keys | [`docs/api.md`](docs/api.md#authentication) | `src/auth.ts`, `src/apikeys.ts`, `src/app.ts` |
 | Change logs or observability | [`docs/architecture.md`](docs/architecture.md#logging) | `src/logger.ts`, `src/client/pages/Logs.tsx` |
+| Change analytics or API key scopes | [`docs/architecture.md`](docs/architecture.md), [`docs/api.md`](docs/api.md), [`docs/ui.md`](docs/ui.md) | `src/logger.ts`, `src/apikeys.ts`, `src/client/pages/Analytics.tsx`, `src/client/pages/Access.tsx` |
 | Upgrade an old deployment | [`docs/migration.md`](docs/migration.md) | `src/db.ts`, `src/migration.ts` |
 | Add or debug tests | [`docs/testing.md`](docs/testing.md) | `tests/helpers/`, `tests/unit/`, `tests/integration/`, `tests/e2e/` |
 
@@ -42,8 +43,10 @@ Run all three before reporting a code change. E2E uses fixed ports `4310` and `4
 |---|---|
 | CLI flags, install, provider matrix | [`README.md`](README.md) |
 | Routing/health state machine | [`docs/architecture.md`](docs/architecture.md) |
+| Usage analytics, log fields, retention | [`docs/architecture.md`](docs/architecture.md) |
 | Provider types/config/probes | [`docs/providers.md`](docs/providers.md) |
-| HTTP routes/auth/errors | [`docs/api.md`](docs/api.md) |
-| Dashboard structure/tokens | [`docs/ui.md`](docs/ui.md), [`docs/design.md`](docs/design.md) |
+| HTTP routes/auth/analytics/errors | [`docs/api.md`](docs/api.md) |
+| API key scopes and scope updates | [`docs/api.md`](docs/api.md) |
+| Dashboard structure, analytics views, scope editing, tokens | [`docs/ui.md`](docs/ui.md), [`docs/design.md`](docs/design.md) |
 | Test commands/isolation | [`docs/testing.md`](docs/testing.md) |
 | Legacy migration | [`docs/migration.md`](docs/migration.md) |

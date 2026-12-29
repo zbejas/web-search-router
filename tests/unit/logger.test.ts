@@ -26,6 +26,8 @@ function logInput(overrides: Partial<RequestLogInput> = {}): RequestLogInput {
     errorKind: null,
     keyId: "k1",
     clientIp: "127.0.0.1",
+    creditsUsed: null,
+    costUsd: null,
     ...overrides,
   };
 }

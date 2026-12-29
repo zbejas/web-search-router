@@ -42,6 +42,7 @@ export interface AdapterExecution {
   failureKind: FailureKind | null;
   error: string | null;
   creditsUsed?: number;
+  costUsd?: number;
   /** Present when an adapter normalized a search response. */
   searchResponse?: import("../types").SearchResponse;
 }

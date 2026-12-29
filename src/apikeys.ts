@@ -120,6 +120,38 @@ export class KeyService {
     return rows.map(rowToApiKey);
   }
 
+  updateScopes(id: string, scopes: ApiScope[], userId?: string): ApiKeyRow | null {
+    if (scopes.length === 0) {
+      throw new Error("At least one scope is required");
+    }
+    const invalid = scopes.filter((scope) => !ALL_SCOPES.includes(scope));
+    if (invalid.length > 0) {
+      throw new Error(`Invalid API key scope: ${invalid.join(", ")}`);
+    }
+    const cleanScopes: ApiScope[] = scopes.includes("*")
+      ? ["*"]
+      : Array.from(new Set(scopes));
+    const result = userId
+      ? this.db
+          .prepare(
+            "UPDATE api_keys SET scopes = ? WHERE id = ? AND user_id = ? AND revoked_at IS NULL",
+          )
+          .run(JSON.stringify(cleanScopes), id, userId)
+      : this.db
+          .prepare(
+            "UPDATE api_keys SET scopes = ? WHERE id = ? AND revoked_at IS NULL",
+          )
+          .run(JSON.stringify(cleanScopes), id);
+    if (result.changes === 0) return null;
+    const row = this.db
+      .prepare(
+        `SELECT k.*, u.username FROM api_keys k
+         JOIN users u ON u.id = k.user_id WHERE k.id = ?`,
+      )
+      .get(id) as ApiKeyDbRow | null;
+    return row ? rowToApiKey(row) : null;
+  }
+
   revoke(id: string, userId?: string): boolean {
     const result = userId
       ? this.db

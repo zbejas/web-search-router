@@ -500,6 +500,7 @@ export const opencodeAdapter: ProviderAdapter = {
         failureKind: null,
         error: null,
         searchResponse,
+        costUsd: 0.01,
       };
     } catch (error) {
       const message = error instanceof Error ? error.message : "Network error";

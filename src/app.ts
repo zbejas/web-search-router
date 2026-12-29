@@ -10,7 +10,7 @@ import { SettingsService, SettingsValidationError } from "./settings";
 import { ProviderStore, ProviderValidationError } from "./providers/store";
 import { adapterMetadata } from "./providers/registry";
 import { migrateLegacyProviders, migrateLegacySettings } from "./migration";
-import { Logger } from "./logger";
+import { AnalyticsValidationError, Logger } from "./logger";
 import { AuthService, type AuthState } from "./auth";
 import { KeyService } from "./apikeys";
 import { RateLimitService } from "./ratelimit";
@@ -633,6 +633,26 @@ export function createApp(runtime: Runtime) {
       if (denied) return denied;
       return logger.sourceTotals();
     })
+    .get("/api/analytics", ({ query, user }) => {
+      const denied = requireUser(user);
+      if (denied) return denied;
+      try {
+        return logger.analytics({
+          from: query.from,
+          to: query.to,
+          bucket: query.bucket,
+          key_id: query.key_id,
+          user_id: query.user_id,
+          provider_id: query.provider_id,
+          operation: query.operation,
+        });
+      } catch (error) {
+        if (error instanceof AnalyticsValidationError) {
+          return json({ error: error.message }, 400);
+        }
+        throw error;
+      }
+    })
     // ── API keys ──
     .get("/api/keys", ({ user }) => {
       const denied = requireAdmin(user);
@@ -667,6 +687,27 @@ export function createApp(runtime: Runtime) {
       if (!keys.revoke(params.id)) return json({ error: "Key not found or already revoked" }, 404);
       return { revoked: params.id };
     })
+    .patch("/api/keys/:id", ({ params, body, user }) => {
+      const denied = requireAdmin(user);
+      if (denied) return denied;
+      if (
+        !isRecord(body) ||
+        !Array.isArray(body.scopes) ||
+        body.scopes.some((scope) => typeof scope !== "string")
+      ) {
+        return json({ error: "scopes must be an array of strings" }, 400);
+      }
+      try {
+        const updated = keys.updateScopes(params.id, body.scopes as ApiScope[]);
+        if (!updated) return json({ error: "Key not found or already revoked" }, 404);
+        return updated;
+      } catch (error) {
+        return json(
+          { error: error instanceof Error ? error.message : "Could not update key scopes" },
+          400,
+        );
+      }
+    })
     .get("/api/keys/mine", ({ user }) => {
       const denied = requireUser(user);
       if (denied) return denied;
@@ -693,6 +734,27 @@ export function createApp(runtime: Runtime) {
         return json({ error: "Key not found or already revoked" }, 404);
       }
       return { revoked: params.id };
+    })
+    .patch("/api/keys/mine/:id", ({ params, body, user }) => {
+      const denied = requireUser(user);
+      if (denied) return denied;
+      if (
+        !isRecord(body) ||
+        !Array.isArray(body.scopes) ||
+        body.scopes.some((scope) => typeof scope !== "string")
+      ) {
+        return json({ error: "scopes must be an array of strings" }, 400);
+      }
+      try {
+        const updated = keys.updateScopes(params.id, body.scopes as ApiScope[], user!.id);
+        if (!updated) return json({ error: "Key not found or already revoked" }, 404);
+        return updated;
+      } catch (error) {
+        return json(
+          { error: error instanceof Error ? error.message : "Could not update key scopes" },
+          400,
+        );
+      }
     })
     // ── Unified + Firecrawl-compatible proxy ──
     .all("/api/search", async ({ request, server }) => handleProxy(request, server))

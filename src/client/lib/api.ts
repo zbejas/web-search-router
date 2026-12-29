@@ -100,6 +100,11 @@ export interface LogEntry {
   errorKind: string | null;
   keyId: string | null;
   clientIp: string | null;
+  creditsUsed: number | null;
+  costUsd: number | null;
+  keyName: string | null;
+  keyPrefix: string | null;
+  keyUsername: string | null;
 }
 
 export interface LogStats {
@@ -115,6 +120,113 @@ export interface LogStats {
     successRate: number;
     avgLatencyMs: number;
   }[];
+}
+
+export type AnalyticsBucket = "hour" | "day";
+
+export interface AnalyticsRange {
+  from: string;
+  to: string;
+  bucket: AnalyticsBucket;
+}
+
+export interface AnalyticsSummary {
+  requests: number;
+  successCount: number;
+  errorCount: number;
+  credits: number;
+  costUsd: number;
+  keyCount: number;
+}
+
+export interface AnalyticsByKey {
+  keyId: string | null;
+  keyName: string | null;
+  keyPrefix: string | null;
+  userId: string | null;
+  username: string | null;
+  requests: number;
+  successCount: number;
+  errorCount: number;
+  credits: number;
+  costUsd: number;
+  lastRequestAt: string | null;
+}
+
+export interface AnalyticsByUser {
+  userId: string | null;
+  username: string | null;
+  requests: number;
+  successCount: number;
+  errorCount: number;
+  credits: number;
+  costUsd: number;
+  keyCount: number;
+}
+
+export interface AnalyticsByOperation {
+  operation: string;
+  requests: number;
+  successCount: number;
+  errorCount: number;
+  credits: number;
+  costUsd: number;
+}
+
+export interface AnalyticsByProvider {
+  providerId: string | null;
+  providerType: string | null;
+  requests: number;
+  successCount: number;
+  errorCount: number;
+  credits: number;
+  costUsd: number;
+}
+
+export interface AnalyticsByKeyOperation {
+  keyId: string | null;
+  operation: string;
+  requests: number;
+  credits: number;
+  costUsd: number;
+}
+
+export interface AnalyticsByKeyProvider {
+  keyId: string | null;
+  providerId: string | null;
+  providerType: string | null;
+  requests: number;
+  credits: number;
+  costUsd: number;
+}
+
+export interface AnalyticsSeriesKey {
+  requests: number;
+  credits: number;
+  costUsd: number;
+}
+
+export interface AnalyticsSeriesBucket {
+  time: string;
+  requests: number;
+  credits: number;
+  costUsd: number;
+  keys: Record<string, AnalyticsSeriesKey>;
+}
+
+export interface AnalyticsResponse {
+  range: AnalyticsRange;
+  summary: AnalyticsSummary;
+  byKey: AnalyticsByKey[];
+  byUser: AnalyticsByUser[];
+  byOperation: AnalyticsByOperation[];
+  byProvider: AnalyticsByProvider[];
+  byKeyOperation: AnalyticsByKeyOperation[];
+  byKeyProvider: AnalyticsByKeyProvider[];
+  series: {
+    bucket: AnalyticsBucket;
+    buckets: AnalyticsSeriesBucket[];
+  };
 }
 
 export interface Settings {
@@ -342,6 +454,8 @@ export const api = {
 
   logs: (params: Record<string, string | number | undefined>) =>
     get<{ rows: LogEntry[]; total: number }>(`/api/logs?${queryString(params)}`),
+  analytics: (params: Record<string, string | number | undefined>) =>
+    get<AnalyticsResponse>(`/api/analytics?${queryString(params)}`),
   logStats: () => get<LogStats>("/api/logs/stats"),
   logTimeseries: (minutes = 60, bucket = 5) =>
     get<{ buckets: { time: string; requests: number; errors: number; p50: number; p95: number }[] }>(
@@ -366,7 +480,11 @@ export const api = {
   keys: () => get<ApiKey[]>("/api/keys"),
   createKey: (body: { name: string; user_id?: string; scopes?: string[] }) => post<CreatedKey>("/api/keys", body),
   revokeKey: (id: string) => del<{ revoked: string }>(`/api/keys/${encodeURIComponent(id)}`),
+  updateKeyScopes: (id: string, scopes: string[]) =>
+    patch<ApiKey>(`/api/keys/${encodeURIComponent(id)}`, { scopes }),
   myKeys: () => get<ApiKey[]>("/api/keys/mine"),
   createMyKey: (body: { name: string; scopes?: string[] }) => post<CreatedKey>("/api/keys/mine", body),
   revokeMyKey: (id: string) => del<{ revoked: string }>(`/api/keys/mine/${encodeURIComponent(id)}`),
+  updateMyKeyScopes: (id: string, scopes: string[]) =>
+    patch<ApiKey>(`/api/keys/mine/${encodeURIComponent(id)}`, { scopes }),
 };

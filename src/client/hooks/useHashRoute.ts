@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 
-export const TABS = ["overview", "providers", "routing", "logs", "access", "settings"] as const;
+export const TABS = ["overview", "analytics", "providers", "routing", "logs", "access", "settings"] as const;
 export type Tab = (typeof TABS)[number];
 
 function currentTab(): Tab {

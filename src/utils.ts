@@ -17,6 +17,39 @@ export function truncate(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, Math.max(0, max - 1))}…` : text;
 }
 
+function creditCandidate(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) return value;
+  return null;
+}
+
+export function extractCreditsUsed(payload: unknown): number | null {
+  let value = payload;
+  if (typeof value === "string") value = safeJsonParse(value);
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  const usage =
+    record.usage && typeof record.usage === "object" && !Array.isArray(record.usage)
+      ? (record.usage as Record<string, unknown>)
+      : null;
+  const data =
+    record.data && typeof record.data === "object" && !Array.isArray(record.data)
+      ? (record.data as Record<string, unknown>)
+      : null;
+  const candidates = [
+    record.creditsUsed,
+    record.credits_used,
+    usage?.credits,
+    usage?.creditsUsed,
+    data?.creditsUsed,
+    data?.credits_used,
+  ];
+  for (const candidate of candidates) {
+    const credits = creditCandidate(candidate);
+    if (credits !== null) return credits;
+  }
+  return null;
+}
+
 export function getPath(value: unknown, path: string | undefined): unknown {
   if (!path) return value;
   let current: unknown = value;

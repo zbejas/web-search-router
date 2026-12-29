@@ -62,6 +62,17 @@ export function formatMoney(value: number | null | undefined): string {
   });
 }
 
+export function formatSpend(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "-";
+  if (value === 0 || Math.abs(value) >= 0.01) return formatMoney(value);
+  return value.toLocaleString(undefined, {
+    style: "currency",
+    currency: "USD",
+    minimumFractionDigits: 4,
+    maximumFractionDigits: 6,
+  });
+}
+
 export function toSqliteDateTime(value: string): string {
   if (!value) return "";
   const date = new Date(value);

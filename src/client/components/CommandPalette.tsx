@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
+  BarChart3,
   Command,
   KeyRound,
   LayoutDashboard,
@@ -14,6 +15,7 @@ import { Dialog } from "./ui";
 
 const ITEMS: { tab: Tab; label: string; description: string; icon: typeof LayoutDashboard }[] = [
   { tab: "overview", label: "Overview", description: "Routing board and live health", icon: LayoutDashboard },
+  { tab: "analytics", label: "Analytics", description: "Credits, spend, and usage by key", icon: BarChart3 },
   { tab: "providers", label: "Providers", description: "Add, test, and order upstreams", icon: ListTree },
   { tab: "routing", label: "Routing", description: "Priority and recovery policy", icon: Route },
   { tab: "logs", label: "Request logs", description: "Attempts, latency, and errors", icon: ScrollText },

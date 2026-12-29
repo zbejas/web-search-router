@@ -195,6 +195,177 @@ test("API keys can be created before authentication is enabled", async ({ page }
   await expect(page.getByText("bootstrap", { exact: true })).toBeVisible();
 });
 
+test("API key scopes can be edited from access", async ({ page }) => {
+  const created = await page.request.post("/api/keys", {
+    data: { name: "e2e-scope", scopes: ["search", "scrape"] },
+  });
+  expect(created.status()).toBe(201);
+  const apiKey = (await created.json()) as { id: string; key: string };
+  expect(apiKey.key).toBeTruthy();
+
+  await page.goto("/#/access");
+  await page.getByRole("tab", { name: "API keys" }).click();
+  const row = page.getByRole("row").filter({ hasText: "e2e-scope" });
+  await expect(row).toBeVisible();
+  await expect(row.getByText("search", { exact: true })).toBeVisible();
+  await expect(row.getByText("scrape", { exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "Edit scopes for e2e-scope" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("heading", { name: "Edit scopes" })).toBeVisible();
+  const scrapeScope = dialog.getByRole("button", { name: "scrape", exact: true });
+  await expect(scrapeScope).toHaveAttribute("aria-pressed", "true");
+  await scrapeScope.click();
+  await expect(scrapeScope).toHaveAttribute("aria-pressed", "false");
+  await dialog.getByRole("button", { name: "Save scopes" }).click();
+  await expect(page.getByText("Scopes updated", { exact: true })).toBeVisible();
+  await expect(dialog).toHaveCount(0);
+  await expect(row.getByText("search", { exact: true })).toBeVisible();
+  await expect(row.getByText("scrape", { exact: true })).toHaveCount(0);
+
+  const scrape = () =>
+    page.request.post("/v1/scrape", {
+      headers: { authorization: `Bearer ${apiKey.key}` },
+      data: { url: "https://example.com" },
+    });
+  expect((await scrape()).status()).toBe(403);
+
+  await page.getByRole("button", { name: "Dismiss notification" }).first().click();
+  await page.getByRole("button", { name: "Edit scopes for e2e-scope" }).click();
+  const reopen = page.getByRole("dialog");
+  await expect(reopen.getByRole("heading", { name: "Edit scopes" })).toBeVisible();
+  const scrapeAgain = reopen.getByRole("button", { name: "scrape", exact: true });
+  await expect(scrapeAgain).toHaveAttribute("aria-pressed", "false");
+  await scrapeAgain.click();
+  await expect(scrapeAgain).toHaveAttribute("aria-pressed", "true");
+  await reopen.getByRole("button", { name: "Save scopes" }).click();
+  await expect(page.getByText("Scopes updated", { exact: true })).toBeVisible();
+  await expect(reopen).toHaveCount(0);
+  await expect(row.getByText("scrape", { exact: true })).toBeVisible();
+
+  expect((await scrape()).status()).toBe(200);
+  const search = await page.request.post("/v2/search", {
+    headers: { authorization: `Bearer ${apiKey.key}` },
+    data: { query: "e2e scope search", limit: 1 },
+  });
+  expect(search.status()).toBe(200);
+});
+
+test("analytics shows per-key usage, breakdowns, chart metrics, and date controls", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("console", (message) => {
+    if (message.type() === "error") errors.push(message.text());
+  });
+
+  const createKey = async (name: string) => {
+    const response = await page.request.post("/api/keys", {
+      data: { name, scopes: ["*"] },
+    });
+    expect(response.status()).toBe(201);
+    return (await response.json()) as { id: string; key: string };
+  };
+  const keyA = await createKey("e2e-analytics-a");
+  const keyB = await createKey("e2e-analytics-b");
+
+  const auth = (key: string) => ({ authorization: `Bearer ${key}` });
+  for (let index = 0; index < 2; index += 1) {
+    const response = await page.request.post("/v2/search", {
+      headers: auth(keyA.key),
+      data: { query: `analytics a ${index}`, limit: 1 },
+    });
+    expect(response.status()).toBe(200);
+  }
+  const bSearch = await page.request.post("/v2/search", {
+    headers: auth(keyB.key),
+    data: { query: "analytics b", limit: 1 },
+  });
+  expect(bSearch.status()).toBe(200);
+  const bScrape = await page.request.post("/v1/scrape", {
+    headers: auth(keyB.key),
+    data: { url: "https://example.com" },
+  });
+  expect(bScrape.status()).toBe(200);
+
+  await page.goto("/#/analytics");
+  await expect(page.getByRole("heading", { name: "Credit analytics", level: 2 })).toBeVisible();
+  for (const label of ["Credits", "Spend (USD)", "Requests", "Top key"]) {
+    const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    await expect(page.locator(".mono-label", { hasText: new RegExp(`^${escaped}$`) })).toBeVisible();
+  }
+
+  const chartPanel = page.locator("section.panel").filter({ hasText: "Credits over time" });
+  await expect(page.locator(".panel-title").filter({ hasText: "Credits over time" })).toBeVisible();
+  await expect(chartPanel.locator(".recharts-surface").first()).toBeVisible();
+  await expect(chartPanel.getByText("e2e-analytics-a", { exact: true })).toBeVisible();
+
+  const rowA = page.getByRole("row").filter({ hasText: "e2e-analytics-a" });
+  const rowB = page.getByRole("row").filter({ hasText: "e2e-analytics-b" });
+  await expect(rowA).toBeVisible();
+  await expect(rowB).toBeVisible();
+  await expect(rowA.locator("td").nth(2)).toHaveText("2");
+  await expect(rowA.locator("td").nth(3)).toHaveText("4");
+  await expect(rowB.locator("td").nth(2)).toHaveText("2");
+  await expect(rowB.locator("td").nth(3)).toHaveText("2");
+
+  await page.getByRole("button", { name: "Show breakdown for e2e-analytics-a" }).click();
+  const detail = page.locator('td[colspan="8"]');
+  await expect(detail).toBeVisible();
+  await expect(detail.getByText("Operations", { exact: true })).toBeVisible();
+  await expect(detail.getByText("Providers", { exact: true })).toBeVisible();
+  await expect(detail.getByText("search", { exact: true })).toBeVisible();
+  await expect(detail.getByText("primary", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Hide breakdown for e2e-analytics-a" }).click();
+  await expect(detail).toHaveCount(0);
+
+  const metricGroup = page.getByRole("group", { name: "Chart metric" });
+  await metricGroup.getByRole("button", { name: "Requests", exact: true }).click();
+  await expect(page.locator(".panel-title").filter({ hasText: "Requests over time" })).toBeVisible();
+  await metricGroup.getByRole("button", { name: "Credits", exact: true }).click();
+  await expect(page.locator(".panel-title").filter({ hasText: "Credits over time" })).toBeVisible();
+
+  const fromDate = page.getByLabel("From date");
+  const toDate = page.getByLabel("To date");
+  await expect(fromDate).toHaveValue(/^\d{4}-\d{2}-\d{2}$/);
+  await expect(toDate).toHaveValue(/^\d{4}-\d{2}-\d{2}$/);
+  const initialFrom = await fromDate.inputValue();
+
+  const preset30 = page.getByRole("button", { name: "30D", exact: true });
+  await preset30.click();
+  await expect(preset30).toHaveAttribute("aria-pressed", "true");
+  await expect(fromDate).not.toHaveValue(initialFrom);
+  const preset7 = page.getByRole("button", { name: "7D", exact: true });
+  await preset7.click();
+  await expect(preset7).toHaveAttribute("aria-pressed", "true");
+  await expect(fromDate).toHaveValue(initialFrom);
+
+  const today = await page.evaluate(() => {
+    const now = new Date();
+    const pad = (value: number) => String(value).padStart(2, "0");
+    return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  });
+  const hourlyResponse = page.waitForResponse(
+    (response) =>
+      response.url().includes("/api/analytics") &&
+      new URL(response.url()).searchParams.get("bucket") === "hour",
+  );
+  await fromDate.fill(today);
+  await toDate.fill(today);
+  expect((await hourlyResponse).status()).toBe(200);
+  await expect(fromDate).toHaveValue(today);
+  await expect(toDate).toHaveValue(today);
+  await expect(rowA).toBeVisible();
+  await expect(rowB).toBeVisible();
+  await expect(rowA.locator("td").nth(2)).toHaveText("2");
+  await expect(rowA.locator("td").nth(3)).toHaveText("4");
+
+  await page.goto("/#/logs");
+  await expect(page.getByRole("columnheader", { name: "Key", exact: true })).toBeVisible();
+  await expect(page.getByRole("columnheader", { name: "Credits", exact: true })).toBeVisible();
+  await expect(page.getByRole("row").filter({ hasText: "e2e-analytics-a" }).first()).toBeVisible();
+
+  expect(errors).toEqual([]);
+});
+
 test("command palette navigates without a pointer", async ({ page }) => {
   await page.goto("/#/overview");
   await page.keyboard.press("Control+K");
@@ -203,6 +374,13 @@ test("command palette navigates without a pointer", async ({ page }) => {
   await dialog.getByRole("button", { name: /Providers/ }).click();
   await expect(page).toHaveURL(/#\/providers/);
   await expect(page.getByRole("heading", { name: "Providers", level: 2 })).toBeVisible();
+
+  await page.keyboard.press("Control+K");
+  const analyticsDialog = page.getByRole("dialog");
+  await expect(analyticsDialog.getByRole("heading", { name: "Jump to" })).toBeVisible();
+  await analyticsDialog.getByRole("button", { name: /Analytics/ }).click();
+  await expect(page).toHaveURL(/#\/analytics/);
+  await expect(page.getByRole("heading", { name: "Credit analytics", level: 2 })).toBeVisible();
 });
 
 test("mobile layout has no horizontal overflow and the nav works", async ({ page }) => {
@@ -221,6 +399,27 @@ test("mobile layout has no horizontal overflow and the nav works", async ({ page
   await expect(page.getByRole("button", { name: "Open navigation" })).toBeFocused();
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   expect(overflow).toBeLessThanOrEqual(1);
+
+  await page.getByRole("button", { name: "Open navigation" }).click();
+  const analyticsNav = page.getByRole("button", { name: "Analytics", exact: true });
+  await expect(analyticsNav).toBeVisible();
+  await analyticsNav.click();
+  await expect(page.getByRole("heading", { name: "Credit analytics", level: 2 })).toBeVisible();
+  await expect(page.locator(".panel-title").filter({ hasText: "Usage by API key" })).toBeVisible();
+  await expect(page.getByLabel("From date")).toBeVisible();
+  await expect(page.getByLabel("To date")).toBeVisible();
+  await expect(page.getByRole("button", { name: "30D", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "7D", exact: true })).toBeVisible();
+  await expect(
+    page
+      .getByRole("group", { name: "Chart metric" })
+      .getByRole("button", { name: "Requests", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByRole("row").filter({ hasText: "e2e-analytics-a" })).toBeVisible();
+  const analyticsOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - window.innerWidth,
+  );
+  expect(analyticsOverflow).toBeLessThanOrEqual(1);
 });
 
 test("authentication can be enabled, used to sign in, and disabled", async ({ page }) => {
@@ -246,6 +445,10 @@ test("authentication can be enabled, used to sign in, and disabled", async ({ pa
   await expect(page.getByRole("heading", { name: "Access", level: 2 })).toBeVisible();
   await page.goto("/#/overview");
   await expect(page.getByRole("heading", { name: "The next request has a path." })).toBeVisible();
+
+  await page.goto("/#/analytics");
+  await expect(page.getByRole("heading", { name: "Credit analytics", level: 2 })).toBeVisible();
+  await expect(page.locator(".panel-title").filter({ hasText: "Usage by user" })).toBeVisible();
 
   await page.goto("/#/settings");
   await page.getByRole("switch", { name: "Require authentication" }).click();

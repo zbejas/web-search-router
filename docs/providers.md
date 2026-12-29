@@ -20,7 +20,7 @@ The adapter registry is the only place that knows about provider-specific HTTP s
 | `src/providers/search.ts` | Firecrawl v1/v2 search response builders. |
 | `src/providers/store.ts` | Provider CRUD, validation, encryption, health transitions, events. |
 | `src/client/components/ProviderForm.tsx` | Dashboard form: type selection, metadata, presets, JSON config. |
-| `tests/integration/adapters.test.ts` | Adapter request/response and auth contract tests. |
+| `tests/integration/adapters.test.ts` | Adapter request/response, auth, and usage-logging contract tests. |
 | `tests/integration/providers-api.test.ts` | Provider CRUD, secret masking, reorder, test, delete. |
 
 ## How it works
@@ -82,6 +82,7 @@ Create/update payloads accept `id`, `name`, `type`, `baseUrl`, `apiKey`, `priori
 - Auth is `Authorization: Bearer <key>` when a key is set. Omit the key for self-hosted instances with `USE_DB_AUTHENTICATION=false` and for Firecrawl keyless endpoints.
 - Base URL: `https://api.firecrawl.dev` for Cloud, `http://localhost:3002` for the official self-host quickstart. Do not include `/v1` or `/v2`.
 - Passthrough preserves the upstream status, body, and content type. v1 and v2 shapes are not translated.
+- Successful routed responses are logged with credits extracted from the JSON body when present, such as `creditsUsed` on `/v2/search`; `costUsd` remains `null`. Probes are not request-logged.
 
 ### DeepSeek
 
@@ -97,7 +98,8 @@ Create/update payloads accept `id`, `name`, `type`, `baseUrl`, `apiKey`, `priori
 - Request body: `{ query, count: limit, need_content }`, plus `ori_question`/`localization` when supplied by the caller.
 - Response fields map to: `url`, `title`, `description` (`snippet` or `summary`), `content` (`content` or `summary`), `siteName`, `publishedAt`, `score` (`rerank_score`).
 - `probeMode`: `"search"` (default) issues a one-result search; `"models"` uses `GET /models` for a cheaper auth/liveness check.
-- DeepSeek bills successful search requests. Probes are not free.
+- DeepSeek bills successful search requests. Probes are not free and are not written to `proxy_logs`.
+- Successful routed searches set `costUsd: 0.00075` as a fixed estimate for logs and analytics; DeepSeek responses do not report provider credits.
 
 ### OpenCode
 
@@ -118,6 +120,7 @@ Create/update payloads accept `id`, `name`, `type`, `baseUrl`, `apiKey`, `priori
 - Returns at most eight results; larger `limit` values are clamped to eight.
 - Error bodies use `{"_tag":"Unauthorized"}` or `{"_tag":"BadRequest"}`; the adapter reports them as `OpenCode returned <status> (<tag>)`.
 - Enable **Hosted Web Search** for the workspace in OpenCode Console first. Each successful search costs $0.01.
+- Successful routed searches set `costUsd: 0.01` as a fixed estimate for logs and analytics; OpenCode responses do not report provider credits.
 - `probeMode`: `"usage"` (default) uses the free usage summary as the liveness check for healthy and unknown providers and does not call the search endpoint. An unhealthy provider is probed through a one-result paid search instead, because the usage summary can succeed while Hosted Web Search returns `402`; a successful recovery probe therefore costs $0.01. `"search"` always issues a one-result paid search. If the usage summary returns `401`/`403`/`4xx`, the adapter falls back to the search probe so a key without Usage read can still be healthy.
 - `usageRange`: window for spend reporting; one of `24h`, `7d`, `30d` (default), or `all`.
 
@@ -190,6 +193,8 @@ The probe also reads two Console endpoints for money:
 | `fields` | Dot paths for `title`, `url`, `description`, `content`, `markdown`, `siteName`, `publishedAt`, `score`. |
 
 The URL field is required per result; items without one are dropped. Arrays in content fields are joined with blank lines.
+
+If the upstream JSON contains `creditsUsed`, `credits_used`, `usage.credits`, `usage.creditsUsed`, `data.creditsUsed`, or `data.credits_used`, the adapter records it as `creditsUsed` on the search response and request log. `costUsd` remains `null` for generic providers.
 
 #### `probe`
 
@@ -266,7 +271,10 @@ interface ProviderAdapter {
 ```
 
 - `execute()` may return a raw upstream `Response` (Firecrawl passthrough) or a normalized `searchResponse` for the router to serialize into v1/v2.
+- `AdapterExecution.creditsUsed` and `AdapterExecution.costUsd` carry optional usage metadata for a successful routed request. The router records them on the `proxy_logs` row; if `creditsUsed` is absent it falls back to extracting a non-negative count from the final JSON response body (`creditsUsed`, `credits_used`, `usage.credits`, `usage.creditsUsed`, `data.creditsUsed`, `data.credits_used`).
+- DeepSeek and OpenCode set `costUsd` on successful routed searches (`0.00075` and `0.01` USD) and do not report provider credits; the normalized v2 envelope emits `creditsUsed: 0`, which the router's body fallback logs for v2 and `/api/search` requests. The generic adapter extracts `creditsUsed` from its upstream payload. Failed executions log usage as `null`.
 - `probe()` must consume its response body and return `failureKind` so the health state machine can classify auth, quota, rate-limit, server, and network failures.
+- Probes are not written to `proxy_logs`; only routed proxy/search requests are logged and included in analytics. Probe outcomes update provider health and events instead.
 - Never log or return the decrypted provider key.
 
 ## Gotchas & invariants
@@ -274,7 +282,8 @@ interface ProviderAdapter {
 - **Base URLs never include `/v1` or `/v2`.** Paths are appended by the adapter or preserved from the incoming request. Trailing slashes are stripped by the provider store.
 - **Firecrawl self-hosted may not expose team/billing routes.** `probeMode: "auto"` falls back to `/v0/health/readiness` when credit usage returns `404`.
 - **Firecrawl probes do not validate auth in readiness mode.** Use `probeMode: "auto"`/`"credit"` with a Cloud key so the credit endpoint validates the key; a bad key will fail the probe.
-- **DeepSeek probes and OpenCode search probes cost money.** A one-result search is billed if successful. OpenCode bills $0.01 per successful search. Use DeepSeek `probeMode: "models"` or OpenCode `probeMode: "usage"` for a free auth check while the provider is healthy or unknown; unhealthy OpenCode providers are probed through search so a passing usage check cannot re-enable a provider whose paid search path returns `402`.
+- **DeepSeek probes and OpenCode search probes cost money.** A one-result search is billed if successful. OpenCode bills $0.01 per successful search. Use DeepSeek `probeMode: "models"` or OpenCode `probeMode: "usage"` for a free auth check while the provider is healthy or unknown; unhealthy OpenCode providers are probed through search so a passing usage check cannot re-enable a provider whose paid search path returns `402`. Probe spend does not appear in `/api/logs` or `/api/analytics` because probes are not request-logged.
+- **Logged credits and cost come from different sources.** `creditsUsed` is extracted from provider response bodies (Firecrawl `creditsUsed`, generic `usage.credits`, and similar keys); `costUsd` is currently a fixed estimate only for DeepSeek (`$0.00075`) and OpenCode (`$0.01`) per successful routed search. Failed requests and responses with no numeric credit field stay `null`; analytics sums treat `null` as 0. Normalized v2 search envelopes set `creditsUsed: 0` when an adapter omits it, so DeepSeek and OpenCode v2 or `/api/search` rows log `creditsUsed: 0` while v1 rows log `null`.
 - **Generic preset mapping is path-based, not schema-based.** If a provider changes its response shape, update `resultsPath`/`fields`; no code change is needed.
 - **A generic provider with no `search` config is rejected.** Use the `custom` preset or send a complete `search` object.
 - **Capabilities are derived from the adapter, not from config.** Changing `config` does not make a search-only provider handle scrape.

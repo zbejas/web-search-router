@@ -123,7 +123,9 @@ function migrate(db: Database): void {
       error TEXT,
       error_kind TEXT,
       key_id TEXT,
-      client_ip TEXT
+      client_ip TEXT,
+      credits_used REAL,
+      cost_usd REAL
     );
 
     CREATE INDEX IF NOT EXISTS idx_timestamp ON proxy_logs(timestamp);
@@ -151,6 +153,8 @@ function migrate(db: Database): void {
   ensureColumn(db, "proxy_logs", "attempts", "TEXT");
   ensureColumn(db, "proxy_logs", "error_kind", "TEXT");
   ensureColumn(db, "proxy_logs", "client_ip", "TEXT");
+  ensureColumn(db, "proxy_logs", "credits_used", "REAL");
+  ensureColumn(db, "proxy_logs", "cost_usd", "REAL");
   db.exec("UPDATE proxy_logs SET provider_id = endpoint_id WHERE provider_id IS NULL AND endpoint_id IS NOT NULL");
   db.exec("CREATE INDEX IF NOT EXISTS idx_provider_id ON proxy_logs(provider_id)");
   db.exec("CREATE INDEX IF NOT EXISTS idx_proxy_key_id ON proxy_logs(key_id)");

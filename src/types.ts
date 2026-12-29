@@ -230,11 +230,16 @@ export interface RequestLogInput {
   errorKind: FailureKind | null;
   keyId: string | null;
   clientIp: string | null;
+  creditsUsed: number | null;
+  costUsd: number | null;
 }
 
 export interface LogEntry extends RequestLogInput {
   id: number;
   timestamp: string;
+  keyName: string | null;
+  keyPrefix: string | null;
+  keyUsername: string | null;
 }
 
 export interface LogStats {
@@ -250,4 +255,121 @@ export interface LogStats {
     successRate: number;
     avgLatencyMs: number;
   }[];
+}
+
+export type AnalyticsBucket = "hour" | "day";
+
+export interface AnalyticsQuery {
+  from?: string;
+  to?: string;
+  bucket?: string;
+  key_id?: string;
+  user_id?: string;
+  provider_id?: string;
+  operation?: string;
+}
+
+export interface AnalyticsRange {
+  from: string;
+  to: string;
+  bucket: AnalyticsBucket;
+}
+
+export interface AnalyticsSummary {
+  requests: number;
+  successCount: number;
+  errorCount: number;
+  credits: number;
+  costUsd: number;
+  keyCount: number;
+}
+
+export interface AnalyticsByKey {
+  keyId: string | null;
+  keyName: string | null;
+  keyPrefix: string | null;
+  userId: string | null;
+  username: string | null;
+  requests: number;
+  successCount: number;
+  errorCount: number;
+  credits: number;
+  costUsd: number;
+  lastRequestAt: string | null;
+}
+
+export interface AnalyticsByUser {
+  userId: string | null;
+  username: string | null;
+  requests: number;
+  successCount: number;
+  errorCount: number;
+  credits: number;
+  costUsd: number;
+  keyCount: number;
+}
+
+export interface AnalyticsByOperation {
+  operation: string;
+  requests: number;
+  successCount: number;
+  errorCount: number;
+  credits: number;
+  costUsd: number;
+}
+
+export interface AnalyticsByProvider {
+  providerId: string | null;
+  providerType: string | null;
+  requests: number;
+  successCount: number;
+  errorCount: number;
+  credits: number;
+  costUsd: number;
+}
+
+export interface AnalyticsByKeyOperation {
+  keyId: string | null;
+  operation: string;
+  requests: number;
+  credits: number;
+  costUsd: number;
+}
+
+export interface AnalyticsByKeyProvider {
+  keyId: string | null;
+  providerId: string | null;
+  providerType: string | null;
+  requests: number;
+  credits: number;
+  costUsd: number;
+}
+
+export interface AnalyticsSeriesKey {
+  requests: number;
+  credits: number;
+  costUsd: number;
+}
+
+export interface AnalyticsSeriesBucket {
+  time: string;
+  requests: number;
+  credits: number;
+  costUsd: number;
+  keys: Record<string, AnalyticsSeriesKey>;
+}
+
+export interface AnalyticsResponse {
+  range: AnalyticsRange;
+  summary: AnalyticsSummary;
+  byKey: AnalyticsByKey[];
+  byUser: AnalyticsByUser[];
+  byOperation: AnalyticsByOperation[];
+  byProvider: AnalyticsByProvider[];
+  byKeyOperation: AnalyticsByKeyOperation[];
+  byKeyProvider: AnalyticsByKeyProvider[];
+  series: {
+    bucket: AnalyticsBucket;
+    buckets: AnalyticsSeriesBucket[];
+  };
 }

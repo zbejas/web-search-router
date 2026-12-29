@@ -55,6 +55,53 @@ describe("KeyService", () => {
     }
   });
 
+  test("updateScopes validates and normalizes scopes", async () => {
+    const ctx = await createTestContext();
+    try {
+      const user = await ctx.runtime.auth.createUser("scopeupdate", "password123", "user");
+      const { key, row } = ctx.runtime.keys.create(user.id, "test", ["search"]);
+
+      const updated = ctx.runtime.keys.updateScopes(row.id, ["scrape", "search", "search"]);
+      expect(updated?.scopes).toEqual(["scrape", "search"]);
+      expect(updated?.username).toBe("scopeupdate");
+      expect(ctx.runtime.keys.validate(key)?.scopes).toEqual(["scrape", "search"]);
+
+      const starred = ctx.runtime.keys.updateScopes(row.id, ["*", "search"]);
+      expect(starred?.scopes).toEqual(["*"]);
+
+      expect(() => ctx.runtime.keys.updateScopes(row.id, [])).toThrow(
+        "At least one scope is required",
+      );
+      expect(() =>
+        ctx.runtime.keys.updateScopes(row.id, ["nope" as never]),
+      ).toThrow("Invalid API key scope: nope");
+      expect(ctx.runtime.keys.updateScopes("missing-key", ["search"])).toBeNull();
+    } finally {
+      ctx.close();
+    }
+  });
+
+  test("updateScopes enforces ownership and skips revoked keys", async () => {
+    const ctx = await createTestContext();
+    try {
+      const owner = await ctx.runtime.auth.createUser("owner", "password123", "user");
+      const other = await ctx.runtime.auth.createUser("other", "password123", "user");
+      const { key, row } = ctx.runtime.keys.create(owner.id, "owned", ["search"]);
+
+      expect(ctx.runtime.keys.updateScopes(row.id, ["scrape"], other.id)).toBeNull();
+      expect(ctx.runtime.keys.validate(key)?.scopes).toEqual(["search"]);
+
+      const ownUpdate = ctx.runtime.keys.updateScopes(row.id, ["scrape"], owner.id);
+      expect(ownUpdate?.scopes).toEqual(["scrape"]);
+      expect(ctx.runtime.keys.validate(key)?.scopes).toEqual(["scrape"]);
+
+      expect(ctx.runtime.keys.revoke(row.id)).toBe(true);
+      expect(ctx.runtime.keys.updateScopes(row.id, ["search"], owner.id)).toBeNull();
+    } finally {
+      ctx.close();
+    }
+  });
+
   test("old fr_ keys still validate after migration", async () => {
     const ctx = await createTestContext();
     try {

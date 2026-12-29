@@ -4,9 +4,9 @@
 
 The test strategy has three layers:
 
-1. **Unit** — pure logic and services: settings validation, secret encryption, routing selection, auth, key hashing, logger redaction, and timeseries bounds.
-2. **Integration** — the real Elysia app against real SQLite and a local mock upstream, covering routing, failover, recovery, adapters, auth enforcement, rate limiting, migration, and management APIs.
-3. **Browser E2E** — Playwright against a built dashboard and a seeded server, covering provider CRUD, policy persistence, reorder, logs, command palette, the full-height rail, mobile overflow and drawer focus behavior, and the auth enable/login/disable flow including the disable confirmation.
+1. **Unit**: pure logic and services: settings validation, secret encryption, routing selection, auth, key hashing and scope updates, logger redaction and timeseries bounds.
+2. **Integration**: the real Elysia app against real SQLite and a local mock upstream, covering routing, failover, recovery, adapters, auth enforcement, key scope updates, rate limiting, migration, logs/analytics, and management APIs.
+3. **Browser E2E**: Playwright against a built dashboard and a seeded server, covering provider CRUD, policy persistence, reorder, logs, API key creation and scope editing, the analytics page with date controls/chart/breakdowns/log columns, command palette, the full-height rail, mobile overflow and drawer focus behavior including Analytics, and the auth enable/login/disable flow including the disable confirmation.
 
 Every layer uses an isolated data directory. No test reads or writes `data/` in the repository.
 
@@ -16,17 +16,18 @@ Every layer uses an isolated data directory. No test reads or writes `data/` in 
 |---|---|
 | `tests/helpers/runtime.ts` | `createTestContext()`: temp dir, runtime, app, cleanup; `request()`, `json()`, `cookieFrom()`. |
 | `tests/helpers/upstream.ts` | `startMockUpstream(port?)`: Bun server returning Firecrawl v1/v2, DeepSeek, OpenCode (search, usage, billing), generic, health, and usage shapes; mutable failure modes. |
-| `tests/unit/*.test.ts` | Crypto, settings, router selection, keys, auth, logger. |
+| `tests/unit/*.test.ts` | Crypto, settings, router selection, keys (including scope updates), auth, logger. |
 | `tests/integration/routing.test.ts` | Priority, failover, auto-disable, recovery, last resort, manual disable, client errors, quota. |
-| `tests/integration/adapters.test.ts` | Firecrawl v1/v2, DeepSeek, OpenCode (search, billing, free probe), generic GET/POST, Tavily preset, unsupported operation, invalid JSON. |
-| `tests/integration/auth-api.test.ts` | Auth disabled/open, auth enable, key requirement, scopes, revoke, login/logout, non-admin restrictions, setup guard. |
+| `tests/integration/adapters.test.ts` | Firecrawl v1/v2, DeepSeek, OpenCode (search, billing, free probe), generic GET/POST, Tavily preset, unsupported operation, invalid JSON, usage/cost log fields. |
+| `tests/integration/auth-api.test.ts` | Auth disabled/open, auth enable, key requirement, scopes, scope updates and ownership, revoke, login/logout, non-admin restrictions, setup guard. |
 | `tests/integration/providers-api.test.ts` | Provider CRUD, secret masking/clearing, validation, duplicate IDs, reorder, test, delete, metadata. |
-| `tests/integration/settings-logs-api.test.ts` | Settings validation/persistence/reset, log capture/redaction, filters, pagination bounds, timeseries cap, health endpoint. |
+| `tests/integration/settings-logs-api.test.ts` | Settings validation/persistence/reset, log capture/redaction, filters, pagination bounds, credits/cost and joined key metadata, timeseries cap, health endpoint. |
+| `tests/integration/analytics-api.test.ts` | Analytics aggregates, breakdowns, zero-filled series, filters, date/bucket validation, anonymous rows, auth requirement. |
 | `tests/integration/health.test.ts` | Probe failure/recovery, Firecrawl credit exhaustion and refresh, OpenCode quota recovery guard, no re-probe of healthy providers, manual test on disabled provider, DeepSeek probe. |
 | `tests/integration/ratelimit.test.ts` | Per-key sliding window, headers, reset, disabled behavior. |
 | `tests/integration/migration.test.ts` | Legacy `endpoints.json`/`settings.json`, encrypted keys, old `proxy.db` copy, legacy `fr_` key. |
 | `tests/e2e/server.ts` | Builds `.e2e-data`, seeds three providers, starts mock on 4311 and app on 4310. |
-| `tests/e2e/dashboard.spec.ts` | Serial Playwright suite for the dashboard. |
+| `tests/e2e/dashboard.spec.ts` | Serial Playwright suite: provider CRUD, policy persistence, reorder, logs, API key creation and scope editing, analytics page/date controls/chart/breakdowns/log columns, command palette, full-height rail, mobile overflow/drawer focus including Analytics, and auth enable/login/disable. |
 | `playwright.config.ts` | Chrome channel, desktop viewport, single worker, webServer command. |
 
 ## How it works
@@ -91,18 +92,27 @@ return { dir, runtime, app, close };
 
 The mock credit endpoint returns `data.remainingCredits` from a mutable balance plus fixed plan and billing-period metadata. Integration tests call `upstream.setCredits(0)` to reproduce Firecrawl's real exhausted-credit behavior: HTTP 200 with a zero balance, which the credit probe must treat as a quota failure that disables the provider on the first probe even with the default `failureThreshold` of 3. Out-of-process E2E runs change the balance over HTTP with `POST http://127.0.0.1:4311/__mock/credits` and `{ "remaining": n }`; the spec sets it to zero, checks the probe dialog and the provider row, then restores `1000` and re-probes so later tests start healthy. The E2E seed gives both Firecrawl providers an API key and `auto` probe mode so the credit badge is exercised in the browser. The mock also exposes `setOpencodeSearchMode()` so tests can fail the paid OpenCode search endpoint while its usage summary and billing endpoints stay healthy.
 
+### Analytics and key scope coverage
+
+`tests/integration/analytics-api.test.ts` covers summary totals, key/user/operation/provider breakdowns, zero-filled hour/day series, date parsing (SQLite UTC, ISO with offsets, date-only), automatic bucket selection, the 400 validation cases, combined filters, anonymous rows, joined key metadata, and the auth requirement. `tests/integration/auth-api.test.ts` and `tests/unit/keys.test.ts` cover key scope updates through both PATCH routes, normalization, validation errors, ownership, revoked keys, and immediate enforcement on the next request.
+
+Browser E2E coverage in `tests/e2e/dashboard.spec.ts` covers API key creation before auth, scope editing from Access (including the immediate `403`/`200` effect on proxied requests), the Analytics page summary cards, chart panel and metric toggles, per-key breakdown show/hide, `7D`/`30D` presets and custom single-day hourly bucket requests, Logs `Key`/`Credits` columns, the `Usage by user` panel after auth is enabled, and mobile Analytics layout without horizontal overflow.
+
 ### E2E flow
 
-Tests run serially with one worker because they share the seeded database. The last test enables authentication, signs out, signs in, and disables authentication again. If you add tests, keep state-changing auth tests at the end or reset `.e2e-data`.
+Tests run serially with one worker because they share the seeded database. The auth test remains last: it enables authentication, creates the first admin, signs out, signs in, checks Access and the Analytics `Usage by user` panel, then disables authentication again. Earlier tests create keys, edit scopes, generate search/scrape traffic, and assert analytics over that data without auth enabled. If you add tests, keep state-changing auth tests at the end or reset `.e2e-data`.
 
 Selectors rely on accessible names:
 
-- Page headings are `h2`; use `getByRole("heading", { level: 2 })` to avoid the top-bar `h1`.
+- Page headings are `h2`; use `getByRole("heading", { level: 2 })` to avoid the top-bar `h1`. Analytics tests target `Credit analytics` at level 2.
 - Provider actions use `aria-label`: `Test <name>`, `Edit <name>`, `Disable <name>`, `Enable <name>`, `Delete <name>`.
 - Switches use labels such as `Require authentication` and `Enabled in routing`.
 - Dialogs use `getByRole("dialog")`; the header close and footer close can both be named “Close”, so use `.last()` when targeting the footer.
 - Disabling authentication now opens a confirmation dialog; the test must click `Disable authentication` inside it.
-- The mobile test asserts the closed rail is inert/`aria-hidden`, opening focuses the first nav item, and closing restores focus to the hamburger.
+- Analytics controls use the `From date` and `To date` labels, the `Date range presets` group (`7D`/`30D` with `aria-pressed`), the `Chart metric` group (`Credits`/`Spend`/`Requests` buttons), and `Show breakdown for <key>`/`Hide breakdown for <key>` buttons. The page also exposes `Key filter`, `Operation filter`, and `Provider filter` labels; current E2E assertions exercise key rows, date controls and presets, metric buttons, and breakdown toggles.
+- Access scope editing uses the `Edit scopes for <key name>` aria-label, the `Edit scopes` dialog heading, scope buttons checked with `aria-pressed`, `Save scopes`, and the `Scopes updated` toast.
+- Logs assertions use the `Key` and `Credits` column headers and a row containing the key name.
+- The mobile test runs at 390 px: the closed rail is inert/`aria-hidden`, opening focuses the first nav item, closing restores focus to the hamburger, Providers and Analytics stay within 1 px of the viewport width, and the drawer opens Analytics with `Credit analytics`, the `Usage by API key` panel, `From date`/`To date`, `7D`/`30D`, chart metric controls, and the key row visible.
 
 ### Optional live smoke test
 

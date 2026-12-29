@@ -7,10 +7,18 @@ import {
   Search,
   X,
 } from "lucide-react";
+import { useAuth } from "../hooks/useAuth";
 import { useToast } from "../hooks/useToast";
-import type { LogEntry, Provider, RouteAttempt } from "../lib/api";
+import type { ApiKey, LogEntry, Provider, RouteAttempt } from "../lib/api";
 import { api } from "../lib/api";
-import { formatDate, formatDuration, formatNumber, statusCodeTone, toSqliteDateTime } from "../lib/format";
+import {
+  formatDate,
+  formatDuration,
+  formatNumber,
+  formatSpend,
+  statusCodeTone,
+  toSqliteDateTime,
+} from "../lib/format";
 import { Badge, Button, ErrorNotice, Input, LoadError, Panel, Select, Skeleton } from "../components/ui";
 
 const PAGE_SIZE = 50;
@@ -18,6 +26,7 @@ const PAGE_SIZE = 50;
 interface Filters {
   status: string;
   provider_id: string;
+  key_id: string;
   operation: string;
   search: string;
   from: string;
@@ -61,12 +70,14 @@ function AttemptChain({ attempts }: { attempts: RouteAttempt[] }) {
 
 export function LogsPage() {
   const { push } = useToast();
+  const { isAdmin } = useAuth();
   const [rows, setRows] = useState<LogEntry[]>([]);
   const [total, setTotal] = useState(0);
   const [offset, setOffset] = useState(0);
-  const [filters, setFilters] = useState<Filters>({ status: "", provider_id: "", operation: "", search: "", from: "", to: "" });
+  const [filters, setFilters] = useState<Filters>({ status: "", provider_id: "", key_id: "", operation: "", search: "", from: "", to: "" });
   const [draft, setDraft] = useState<Filters>(filters);
   const [providers, setProviders] = useState<Provider[]>([]);
+  const [keys, setKeys] = useState<ApiKey[]>([]);
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
   const [showFilters, setShowFilters] = useState(true);
   const [loading, setLoading] = useState(true);
@@ -75,6 +86,11 @@ export function LogsPage() {
   useEffect(() => {
     api.providers().then(setProviders).catch(() => {});
   }, []);
+
+  useEffect(() => {
+    const request = isAdmin ? api.keys() : api.myKeys();
+    request.then(setKeys).catch(() => {});
+  }, [isAdmin]);
 
   const load = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -85,6 +101,7 @@ export function LogsPage() {
         offset,
         status: filters.status || undefined,
         provider_id: filters.provider_id || undefined,
+        key_id: filters.key_id || undefined,
         operation: filters.operation || undefined,
         search: filters.search || undefined,
         from: filters.from ? toSqliteDateTime(filters.from) : undefined,
@@ -118,7 +135,7 @@ export function LogsPage() {
   };
 
   const clear = () => {
-    const empty = { status: "", provider_id: "", operation: "", search: "", from: "", to: "" };
+    const empty = { status: "", provider_id: "", key_id: "", operation: "", search: "", from: "", to: "" };
     setDraft(empty);
     setFilters(empty);
     setOffset(0);
@@ -173,7 +190,7 @@ export function LogsPage() {
       <Panel bodyClassName="p-0" className={fatalError ? "hidden" : undefined}>
         {showFilters ? (
           <div className="border-b border-line p-3">
-            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
               <label className="space-y-1">
                 <span className="mono-label">Search</span>
                 <div className="relative">
@@ -211,6 +228,13 @@ export function LogsPage() {
                   {["search", "scrape", "crawl", "map", "extract", "batch_scrape", "proxy"].map((operation) => (
                     <option key={operation} value={operation}>{operation}</option>
                   ))}
+                </Select>
+              </label>
+              <label className="space-y-1">
+                <span className="mono-label">Key</span>
+                <Select value={draft.key_id} onChange={(event) => setDraft({ ...draft, key_id: event.target.value })}>
+                  <option value="">All keys</option>
+                  {keys.map((key) => <option key={key.id} value={key.id}>{key.name}</option>)}
                 </Select>
               </label>
               <label className="space-y-1">
@@ -255,8 +279,10 @@ export function LogsPage() {
                   <th>Method</th>
                   <th>Path</th>
                   <th>Operation</th>
+                  <th>Key</th>
                   <th>Provider</th>
                   <th>Status</th>
+                  <th className="text-right">Credits</th>
                   <th className="text-right">Duration</th>
                   <th className="text-right">Attempts</th>
                   <th />
@@ -276,10 +302,32 @@ export function LogsPage() {
                       </td>
                       <td><Badge tone="dim">{row.operation}</Badge></td>
                       <td>
+                        <span className="block text-[11px] text-ink">
+                          {row.keyName ?? (row.keyId ? "Deleted key" : "Anonymous")}
+                        </span>
+                        {row.keyUsername || row.keyPrefix ? (
+                          <span className="block font-mono text-[9px] text-dim">
+                            {[row.keyUsername, row.keyPrefix ? `${row.keyPrefix}…` : null]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </span>
+                        ) : null}
+                      </td>
+                      <td>
                         <span className="font-mono text-[10px] text-muted">{row.providerId ?? "—"}</span>
                         {row.providerType ? <span className="block font-mono text-[9px] text-dim">{row.providerType}</span> : null}
                       </td>
                       <td><Badge tone={statusCodeTone(row.responseStatus)}>{row.responseStatus ?? "ERR"}</Badge></td>
+                      <td className="num text-right">
+                        <span className="block text-ink">
+                          {row.creditsUsed !== null ? formatNumber(row.creditsUsed) : "-"}
+                        </span>
+                        {row.costUsd !== null && row.costUsd > 0 ? (
+                          <span className="block font-mono text-[9px] text-dim">
+                            {formatSpend(row.costUsd)}
+                          </span>
+                        ) : null}
+                      </td>
                       <td className="num text-right">{formatDuration(row.durationMs)}</td>
                       <td className="num text-right">{row.attempts.length}</td>
                       <td className="text-right">
@@ -298,7 +346,7 @@ export function LogsPage() {
                     </tr>
                     {expanded.has(row.id) ? (
                       <tr>
-                        <td colSpan={9} className="bg-bg/60 p-0">
+                        <td colSpan={11} className="bg-bg/60 p-0">
                           <div className="space-y-4 border-y border-line px-4 py-4">
                             <div>
                               <p className="mono-label mb-2">Attempt chain</p>
@@ -314,6 +362,10 @@ export function LogsPage() {
                             <div className="flex flex-wrap gap-4 border-t border-line pt-3 font-mono text-[9px] text-dim">
                               <span>request {row.requestId.slice(0, 8)}</span>
                               <span>key {row.keyId ?? "anonymous"}</span>
+                              <span>
+                                key name {row.keyName ?? (row.keyId ? "deleted key" : "anonymous")}
+                              </span>
+                              {row.keyUsername ? <span>owner {row.keyUsername}</span> : null}
                               <span>client {row.clientIp ?? "unknown"}</span>
                               <span>error kind {row.errorKind ?? "none"}</span>
                             </div>

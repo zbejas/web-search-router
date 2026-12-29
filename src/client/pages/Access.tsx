@@ -3,6 +3,7 @@ import {
   Check,
   ClipboardCopy,
   KeyRound,
+  Pencil,
   Plus,
   ShieldCheck,
   Trash2,
@@ -50,6 +51,7 @@ export function AccessPage() {
   const [resetUser, setResetUser] = useState<User | null>(null);
   const [deletingUser, setDeletingUser] = useState<User | null>(null);
   const [revokingKey, setRevokingKey] = useState<ApiKey | null>(null);
+  const [editingKey, setEditingKey] = useState<ApiKey | null>(null);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
 
@@ -256,11 +258,22 @@ export function AccessPage() {
                       <td className="font-mono text-[10px] text-dim">{key.lastUsedAt ? formatRelative(key.lastUsedAt) : "never"}</td>
                       <td>{key.revokedAt ? <Badge tone="bad">revoked</Badge> : <Badge tone="ok" dot>active</Badge>}</td>
                       <td>
-                        <div className="flex justify-end">
+                        <div className="flex justify-end gap-1">
                           {!key.revokedAt ? (
-                            <Button size="icon" variant="ghost" onClick={() => setRevokingKey(key)} aria-label={`Revoke ${key.name}`}>
-                              <Trash2 size={13} />
-                            </Button>
+                            <>
+                              <Button
+                                size="icon"
+                                variant="ghost"
+                                onClick={() => setEditingKey(key)}
+                                aria-label={`Edit scopes for ${key.name}`}
+                                title="Edit scopes"
+                              >
+                                <Pencil size={13} />
+                              </Button>
+                              <Button size="icon" variant="ghost" onClick={() => setRevokingKey(key)} aria-label={`Revoke ${key.name}`}>
+                                <Trash2 size={13} />
+                              </Button>
+                            </>
                           ) : null}
                         </div>
                       </td>
@@ -286,6 +299,12 @@ export function AccessPage() {
         isAdmin={isAdmin}
         authEnabled={Boolean(state?.enabled)}
         onCreated={(key) => { setKeyDialog(false); setCreatedKey(key); load(); }}
+      />
+      <EditScopesDialog
+        apiKey={editingKey}
+        isAdmin={isAdmin}
+        onClose={() => setEditingKey(null)}
+        onDone={() => { setEditingKey(null); load(); }}
       />
       <ResetPasswordDialog
         user={resetUser}
@@ -439,15 +458,6 @@ function CreateKeyDialog({
     }
   }, [open]);
 
-  const toggleScope = (scope: string) => {
-    setScopes((current) => {
-      if (scope === "*") return ["*"];
-      const next = current.includes("*") ? [] : [...current];
-      if (next.includes(scope)) return next.filter((item) => item !== scope);
-      return [...next, scope];
-    });
-  };
-
   const submit = async () => {
     setBusy(true);
     setError(null);
@@ -477,25 +487,126 @@ function CreateKeyDialog({
             authentication later.
           </p>
         ) : null}
-        <div>
-          <p className="field-label mb-2">Scopes</p>
-          <div className="flex flex-wrap gap-2">
-            {SCOPES.map((scope) => (
-              <button
-                key={scope}
-                type="button"
-                onClick={() => toggleScope(scope)}
-                aria-pressed={scopes.includes(scope)}
-                className={`rounded-sm border px-2.5 py-1.5 font-mono text-[10px] transition-colors ${
-                  scopes.includes(scope) ? "border-accent bg-accent-soft text-ink" : "border-line text-muted hover:border-line-strong"
-                }`}
-              >
-                {scope === "*" ? "all operations" : scope}
-              </button>
-            ))}
-          </div>
-          <p className="field-help mt-2">“All operations” includes Firecrawl passthrough paths. Narrow scopes are checked before routing.</p>
-        </div>
+        <ScopePicker scopes={scopes} onChange={setScopes} />
+      </div>
+    </Dialog>
+  );
+}
+
+function ScopePicker({
+  scopes,
+  onChange,
+}: {
+  scopes: string[];
+  onChange: (scopes: string[]) => void;
+}) {
+  const toggleScope = (scope: string) => {
+    if (scope === "*") {
+      onChange(["*"]);
+      return;
+    }
+    const next = scopes.includes("*") ? [] : [...scopes];
+    if (next.includes(scope)) onChange(next.filter((item) => item !== scope));
+    else onChange([...next, scope]);
+  };
+
+  return (
+    <div>
+      <p className="field-label mb-2">Scopes</p>
+      <div className="flex flex-wrap gap-2">
+        {SCOPES.map((scope) => (
+          <button
+            key={scope}
+            type="button"
+            onClick={() => toggleScope(scope)}
+            aria-pressed={scopes.includes(scope)}
+            className={`rounded-sm border px-2.5 py-1.5 font-mono text-[10px] transition-colors ${
+              scopes.includes(scope) ? "border-accent bg-accent-soft text-ink" : "border-line text-muted hover:border-line-strong"
+            }`}
+          >
+            {scopeLabel(scope)}
+          </button>
+        ))}
+      </div>
+      <p className="field-help mt-2">“All operations” includes Firecrawl passthrough paths. Narrow scopes are checked before routing.</p>
+    </div>
+  );
+}
+
+function EditScopesDialog({
+  apiKey,
+  isAdmin,
+  onClose,
+  onDone,
+}: {
+  apiKey: ApiKey | null;
+  isAdmin: boolean;
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const { push } = useToast();
+  const [scopes, setScopes] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (apiKey) {
+      setScopes([...apiKey.scopes]);
+      setError(null);
+    }
+  }, [apiKey]);
+
+  const submit = async () => {
+    if (!apiKey) return;
+    if (scopes.length === 0) {
+      setError("Select at least one scope.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      if (isAdmin) await api.updateKeyScopes(apiKey.id, scopes);
+      else await api.updateMyKeyScopes(apiKey.id, scopes);
+      push("Scopes updated", "success");
+      onDone();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not update scopes");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog
+      open={Boolean(apiKey)}
+      onClose={onClose}
+      title="Edit scopes"
+      description={
+        apiKey
+          ? `Allowed operations for ${apiKey.name}. Changes apply immediately to new requests.`
+          : "Update the allowed operations for this key."
+      }
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button variant="primary" loading={busy} disabled={scopes.length === 0} onClick={submit}>
+            Save scopes
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        {error ? <ErrorNotice message={error} /> : null}
+        <ScopePicker
+          scopes={scopes}
+          onChange={(next) => {
+            setScopes(next);
+            setError(null);
+          }}
+        />
+        {scopes.length === 0 ? (
+          <p className="text-[10px] text-bad">At least one scope is required.</p>
+        ) : null}
       </div>
     </Dialog>
   );

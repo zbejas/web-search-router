@@ -14,15 +14,15 @@ The router is deliberately state-based, not connection-based: provider health, p
 | `src/app.ts` | `createRuntime()` and `createApp()`; HTTP routes, auth middleware, proxy handler, management API, static assets. |
 | `src/config.ts` | CLI parsing, runtime paths, version, data-directory creation. |
 | `src/db.ts` | SQLite schema creation, in-place migrations, legacy `proxy.db` copy. |
-| `src/types.ts` | Shared provider, routing, log, settings, auth, and adapter result types. |
+| `src/types.ts` | Shared provider, routing, log, analytics, settings, auth, and adapter result types. |
 | `src/settings.ts` | Typed settings schema, defaults, validation, grouped/flat patch handling, persistence. |
 | `src/crypto.ts` | `SecretBox` AES-256-GCM encryption and key hints. |
 | `src/migration.ts` | Imports legacy `endpoints.json` and `settings.json`; renames migrated files. |
-| `src/router.ts` | Operation detection, candidate ordering, adapter execution, failover, response materialization, request logging. |
+| `src/router.ts` | Operation detection, candidate ordering, adapter execution, failover, response materialization, usage extraction, request logging. |
 | `src/health.ts` | Probe scheduling, due-provider selection, bounded concurrency, manual tests, recovery transitions. |
-| `src/logger.ts` | Redacted request/response logging, query filters, stats, time series, retention cleanup. |
+| `src/logger.ts` | Redacted request/response logging, query filters, analytics aggregation, stats, time series, retention cleanup. |
 | `src/auth.ts` | Users, sessions, login/logout, password changes, setup, cookie handling. |
-| `src/apikeys.ts` | Router API key generation, SHA-512 hashing, scope validation, revocation. |
+| `src/apikeys.ts` | Router API key generation, SHA-512 hashing, scope validation and in-place scope updates, revocation. |
 | `src/ratelimit.ts` | In-memory sliding-window limiter keyed by API key or client IP. |
 | `src/providers/registry.ts` | Adapter map and metadata used by the UI/API. |
 | `src/providers/store.ts` | Provider CRUD, secret encryption/decryption, health transitions, event history, request stats. |
@@ -80,9 +80,11 @@ client
        adapter.execute() with remaining total budget
        success -> recordSuccess(), materialize response
        failure -> recordFailure() when provider-caused, continue or stop
-  -> finalize(): buffer response, add x-router-* headers, write one log row
+  -> finalize(): buffer response, extract usage on success, add x-router-* headers, write one log row
   -> client
 ```
+
+Only successful routed requests carry usage metadata. `RouterService.finalize()` reads `creditsUsed` and `costUsd` from the adapter execution and, when `creditsUsed` is absent, parses the final JSON response body with `extractCreditsUsed()` (top-level `creditsUsed`/`credits_used`, `usage.credits`/`usage.creditsUsed`, or `data.creditsUsed`/`data.credits_used`). Failed requests log both fields as `null`. Health and manual probes update provider state and events through `ProviderStore.recordProbe()` and are not written to `proxy_logs`, so they do not appear in logs or analytics.
 
 `detectOperation()` maps `/v1/search`, `/v2/search`, `/v1/scrape`, `/v2/crawl/:id`, `/v2/batch/scrape`, and `/search`/`/api/search` to capabilities. Unknown `/v1/*` and `/v2/*` paths become `proxy`, which only Firecrawl supports.
 
@@ -147,16 +149,20 @@ disabled --operator enable--> enabled, health = unknown
 | `users` | Dashboard users, bcrypt hashes, and a hidden `system` API-key owner |
 | `sessions` | Session tokens with expiry |
 | `api_keys` | SHA-512 key hashes, prefix, scopes, revocation |
-| `proxy_logs` | One row per routed request, including `attempts` JSON and redacted bodies |
+| `proxy_logs` | One row per routed request, including `attempts` JSON, redacted bodies, `credits_used`, and `cost_usd` |
 | `meta` | Schema version |
+
+`proxy_logs.credits_used` and `proxy_logs.cost_usd` are nullable `REAL` columns. `migrate()` adds them to existing databases in place with `ensureColumn()` (`ALTER TABLE ... ADD COLUMN`), so upgraded deployments keep existing rows and older rows read back as `null`.
 
 Provider API keys are encrypted with AES-256-GCM using `data/master.key`. The plaintext key is only held in memory during a provider operation or probe. Losing `master.key` makes existing provider keys unreadable; the provider rows remain but requests will go out without auth.
 
 ### Logging
 
-`Logger.log()` receives the final response body, redacts `authorization`, `cookie`, `set-cookie`, `x-api-key`, `x-subscription-token`, and `proxy-authorization`, redacts JSON keys matching `api_key`, `authorization`, `cookie`, `password`, `secret`, or `token`, and truncates bodies to `logging.maxBodyChars`. Timestamps are stored as `YYYY-MM-DD HH:MM:SS` UTC for SQLite comparisons.
+`Logger.log()` receives the final response body, redacts `authorization`, `cookie`, `set-cookie`, `x-api-key`, `x-subscription-token`, and `proxy-authorization`, redacts JSON keys matching `api_key`, `authorization`, `cookie`, `password`, `secret`, or `token`, and truncates bodies to `logging.maxBodyChars`. Timestamps are stored as `YYYY-MM-DD HH:MM:SS` UTC for SQLite comparisons. `Logger.log()` writes `credits_used` and `cost_usd`; key metadata is not stored on `proxy_logs`.
 
-`Logger.query()` clamps `limit` to 1–500 and `offset` to ≥ 0. The `GET /api/logs/timeseries` route rejects windows that would produce more than 300 buckets.
+`Logger.query()` clamps `limit` to 1–500 and `offset` to ≥ 0 and joins `api_keys` and `users` at read time (`LEFT JOIN`) to add `keyName`, `keyPrefix`, and `keyUsername` (or `null` when the key or user is gone). The `GET /api/logs/timeseries` route rejects windows that would produce more than 300 buckets.
+
+`Logger.analytics()` resolves `from`/`to` (SQLite UTC, ISO 8601, or date-only; default last 7 days), chooses `hour` or `day` when `bucket` is omitted (hour at 48 hours or less), rejects ranges over 400 buckets, and returns summary, breakdowns, and a zero-filled series using the same `LEFT JOIN` metadata. Anonymous series entries use the key `"__anonymous__"`.
 
 ## Gotchas & invariants
 
@@ -170,6 +176,9 @@ Provider API keys are encrypted with AES-256-GCM using `data/master.key`. The pl
 - **Probes are provider-specific and may cost money.** Firecrawl uses the free readiness endpoint, plus credit usage when a key is configured; a zero or negative credit balance is a `quota` probe failure, so credit-exhausted providers do not auto-recover before their balance returns. Healthy Firecrawl providers with a key in `auto`/`credit` mode and OpenCode providers using the free `usage` probe are still probed each interval so the displayed billing snapshot stays current. DeepSeek probes issue a one-result search. OpenCode `search` probes issue a one-result search; the default `usage` probe is free while the provider is healthy or unknown, and an unhealthy OpenCode provider is probed through the paid search path so a passing usage check cannot re-enable a provider whose search endpoint returns `402`. Generic probes use the configured probe request or a one-result search.
 - **Health state is not scoped to a capability.** A provider that supports search only is never asked to scrape; capability filtering happens before health is consulted.
 - **Settings patches validate every key.** Unknown keys, out-of-range numbers, and wrong types return `400` with an `issues` array. There is no silent partial apply.
+- **Analytics follows log retention.** Log cleanup deletes `proxy_logs` rows older than `logging.retentionDays` at startup and hourly, so `/api/analytics` can only aggregate surviving rows. Older ranges return zeros or partial totals; there is no separate analytics store.
+- **Deleting a key or user does not delete request logs.** `proxy_logs` has no foreign key to `api_keys` or `users`; log and analytics queries `LEFT JOIN` the metadata, so requests and totals remain with `null` names. A `user_id` analytics filter will not match orphaned rows whose key row is gone.
+- **Costs are fixed estimates; credits are response-derived.** DeepSeek logs `costUsd: 0.00075` and OpenCode `0.01` per successful routed search, while credits come from response bodies (Firecrawl `creditsUsed`, generic `usage.credits`, and similar keys). Failed requests leave both `null`; analytics sums ignore nulls. See [`providers.md`](providers.md) for adapter details.
 - **`master.key` is the recovery boundary.** Back up the entire data directory. Copying `router.db` without `master.key` does not preserve usable provider credentials.
 - **`dist/` must be built before serving.** `createApp()` serves `/` from `dist/index.html` and assets from `dist/assets`; a missing build returns a “Build missing” page, not a crash.
 - **Static asset names are sanitized with `basename()`.** Do not replace this with raw path concatenation.

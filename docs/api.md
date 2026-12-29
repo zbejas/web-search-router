@@ -6,7 +6,7 @@ The router exposes three surfaces:
 
 1. **Firecrawl-compatible proxy** — `/v1/*` and `/v2/*`, including `/v1/search`, `/v2/search`, scrape, crawl, map, extract, batch scrape, and Firecrawl passthrough paths.
 2. **Unified search** — `POST /api/search` and `GET /api/search?q=...`, returning a v2-shaped envelope with router metadata.
-3. **Management API** — providers, settings, auth, users, keys, logs, health, and overview data used by the dashboard.
+3. **Management API**: providers, settings, auth, users, keys, logs, analytics, health, and overview data used by the dashboard.
 
 All JSON. All responses include `cache-control: no-store` on management/proxy paths. Proxied responses include `x-router-*` headers. Authentication rules are described below.
 
@@ -18,12 +18,13 @@ All JSON. All responses include `cache-control: no-store` on management/proxy pa
 | `src/router.ts` | Proxy operation detection, failover, response headers, request logging. |
 | `src/providers/search.ts` | v1/v2 search response envelopes. |
 | `src/providers/firecrawl.ts` | Firecrawl passthrough and `/api/search` bridge. |
-| `src/apikeys.ts` | Key validation, scopes, revocation. |
+| `src/apikeys.ts` | Key validation, scopes, scope updates, revocation. |
 | `src/auth.ts` | Sessions, login, setup, password changes. |
 | `src/ratelimit.ts` | Sliding-window limiter and headers. |
-| `src/logger.ts` | Log query filters and stats. |
-| `tests/integration/auth-api.test.ts` | Auth/key enforcement contract. |
+| `src/logger.ts` | Log query filters, stats, analytics aggregation. |
+| `tests/integration/auth-api.test.ts` | Auth/key enforcement and scope-update contract. |
 | `tests/integration/settings-logs-api.test.ts` | Management API and log contract. |
+| `tests/integration/analytics-api.test.ts` | Analytics aggregation, filters, buckets, and auth contract. |
 
 ## How it works
 
@@ -58,6 +59,8 @@ Scopes:
 | `batch_scrape` | Batch scrape paths |
 
 `proxy` operations (unrecognized Firecrawl paths) require `scrape` or `crawl`, or `*`. Scope is checked before rate limiting and routing.
+
+Scopes can be updated on an active key without reissuing it via `PATCH /api/keys/:id` (admin) or `PATCH /api/keys/mine/:id` (user). The body requires a non-empty array of known scope names; `*` normalizes to `["*"]`, duplicates are removed, and changes apply to the next proxied request. See [API keys](#api-keys) for validation and error codes.
 
 ### Search and proxy routes
 
@@ -206,12 +209,30 @@ Client errors from upstream (`400`, `422`, etc.) are returned unchanged when the
 | `GET` | `/api/logs/timeseries/daily` | user | Daily buckets (`days`) |
 | `GET` | `/api/logs/timeseries/weekly` | user | Weekly buckets (`weeks`) |
 | `GET` | `/api/logs/source-totals` | user | Request totals per provider |
+| `GET` | `/api/analytics` | user | Usage analytics from `proxy_logs` (summary, breakdowns, zero-filled series) |
 | `GET` | `/api/keys` | admin | All API keys, no hashes |
 | `POST` | `/api/keys` | admin | Create key (`name`, optional `user_id`, `scopes`) |
+| `PATCH` | `/api/keys/:id` | admin | Update scopes on an active key |
 | `DELETE` | `/api/keys/:id` | admin | Revoke key |
 | `GET` | `/api/keys/mine` | user | Current user's keys |
 | `POST` | `/api/keys/mine` | user | Create key for current user |
+| `PATCH` | `/api/keys/mine/:id` | user | Update scopes on an owned active key |
 | `DELETE` | `/api/keys/mine/:id` | user | Revoke own key |
+
+### API keys
+
+`POST /api/keys` (admin) creates a key with `{ name?, user_id?, scopes? }`; `POST /api/keys/mine` (user) creates one for the current user. Creation returns the plaintext `key` once plus the key row. Missing `scopes` defaults to `["*"]`, and `*` anywhere normalizes to `["*"]`.
+
+`PATCH /api/keys/:id` (admin) and `PATCH /api/keys/mine/:id` (user, own active keys only) accept `{ "scopes": [...] }` and return the updated key row with no plaintext secret.
+
+| Condition | Status | Error |
+|---|---|---|
+| Body is not an object, `scopes` is missing/not an array, or contains non-strings | `400` | `scopes must be an array of strings` |
+| `scopes` is empty | `400` | `At least one scope is required` |
+| Unknown scope name | `400` | `Invalid API key scope: <names>` |
+| Key does not exist, is revoked, or is owned by another user on the `mine` route | `404` | `Key not found or already revoked` |
+
+On success, duplicate scopes are removed and any `*` collapses the stored scopes to `["*"]`. Updates apply to the next proxied request because scope checks read the key row on each request. With auth enabled, a non-admin calling the admin route gets `403` and an unauthenticated call gets `401`.
 
 ### Provider payload
 
@@ -272,6 +293,47 @@ Unknown keys, out-of-range numbers, and wrong types return `400` with `issues`. 
 
 Time-series endpoints cap total buckets at 300. `GET /api/logs/timeseries?minutes=1440&bucket=1` returns `400`; use a larger bucket.
 
+Each log row includes `creditsUsed`, `costUsd`, `keyName`, `keyPrefix`, and `keyUsername`. `creditsUsed` and `costUsd` are `null` when unknown (including failed requests, providers without an estimate, and rows logged before the columns existed). `keyName`, `keyPrefix`, and `keyUsername` are joined at query time from `api_keys` and `users`, not stored on `proxy_logs`; they are `null` when the key or user no longer exists. Keys created while auth is off belong to the hidden `system` user, so `keyUsername` is `"system"`.
+
+### Analytics
+
+`GET /api/analytics` aggregates `proxy_logs` for the requested range and filters. Any authenticated session can call it when auth is enabled; results are not narrowed to the caller's own keys. All filter parameters combine with AND.
+
+| Parameter | Meaning |
+|---|---|
+| `from`, `to` | Range bounds. Accepts `YYYY-MM-DD HH:MM:SS` SQLite UTC, ISO 8601 with optional `Z` or offset, or `YYYY-MM-DD` (date-only bounds use `00:00:00` for `from` and `23:59:59` for `to`, UTC). Defaults: last 7 days ending now. Returned in `range` as SQLite UTC strings. |
+| `bucket` | `hour` or `day`. Defaults to `hour` when the span is 48 hours or less, otherwise `day`. |
+| `key_id` | Exact API key ID. |
+| `user_id` | Key owner user ID, matched through the joined `api_keys` row. |
+| `provider_id` | Provider ID (`provider_id` or legacy `endpoint_id`). |
+| `operation` | `search`, `scrape`, `crawl`, `map`, `extract`, `batch_scrape`, or `proxy`; null operation rows count as `proxy`. |
+
+Invalid dates or `from > to` return `400` with `{ "error": "Invalid date range" }`. Invalid `bucket` values return `400` with `{ "error": "Invalid bucket" }`. Ranges that span more than 400 buckets (inclusive) return `400` with `{ "error": "Too many buckets requested; use a larger bucket or narrower range" }`.
+
+Response fields:
+
+| Field | Contents |
+|---|---|
+| `range` | Normalized `{ from, to, bucket }` actually used. |
+| `summary` | `requests`, `successCount`, `errorCount`, `credits`, `costUsd`, and `keyCount` (distinct non-null key IDs). |
+| `byKey[]` | `keyId`, `keyName`, `keyPrefix`, `userId`, `username`, `requests`, `successCount`, `errorCount`, `credits`, `costUsd`, `lastRequestAt`. Anonymous rows have all-null identity fields; deleted-key rows keep `keyId` with `keyName`, `keyPrefix`, `userId`, and `username` null. |
+| `byUser[]` | `userId`, `username`, `requests`, `successCount`, `errorCount`, `credits`, `costUsd`, `keyCount`. Anonymous rows use `userId: null` and `keyCount: 0`. |
+| `byOperation[]` | `operation`, `requests`, `successCount`, `errorCount`, `credits`, `costUsd`. |
+| `byProvider[]` | `providerId`, `providerType`, `requests`, `successCount`, `errorCount`, `credits`, `costUsd`. |
+| `byKeyOperation[]` | `keyId`, `operation`, `requests`, `credits`, `costUsd`. |
+| `byKeyProvider[]` | `keyId`, `providerId`, `providerType`, `requests`, `credits`, `costUsd`. |
+| `series` | `{ bucket, buckets[] }`; each bucket is `{ time, requests, credits, costUsd, keys }`. `time` is the bucket start in ISO UTC. `keys` maps key IDs (or `"__anonymous__"` when the row has no key) to `{ requests, credits, costUsd }`. |
+
+Computation and grouping:
+
+- `requests` counts matching rows.
+- `successCount` counts rows with `response_status` from 200 to 299.
+- `errorCount` counts rows with `response_status >= 400` or a non-null `error`.
+- `credits` is `SUM(credits_used)` with `NULL` treated as 0; `costUsd` is `SUM(cost_usd)` with `NULL` treated as 0.
+- `series.buckets` is zero-filled from the bucket containing `from` through the bucket containing `to`; bucket totals sum the per-key entries in `keys`, and anonymous rows use the key `"__anonymous__"`.
+- Key/user metadata comes from `LEFT JOIN api_keys` and `LEFT JOIN users`, so requests made with deleted keys or users stay in totals and breakdowns with `null` names. A `user_id` filter matches only rows whose joined key still exists.
+- Breakdown arrays are sorted by `credits` descending, then `requests` descending, then label/key ID.
+
 ## Gotchas & invariants
 
 - **A supplied but invalid router key gets `401` even when auth is disabled.** Anonymous traffic is allowed only when no key is supplied.
@@ -285,8 +347,10 @@ Time-series endpoints cap total buckets at 300. `GET /api/logs/timeseries?minute
 - **`/api/auth/login` is not rate-limited.** Put a reverse proxy in front of public deployments.
 - **CORS is not enabled.** The dashboard is same-origin; browser clients on another origin need a proxy or a CORS layer.
 - **`/api/settings/reset` disables auth.** If you reset while relying on auth, re-enable it before leaving.
-- **`/api/keys` returns the plaintext key only in the creation response.** No endpoint can retrieve it later.
+- **`/api/keys` returns the plaintext key only in the creation response.** No endpoint can retrieve it later, including the scope-update PATCH routes.
 - **Keys can be created while authentication is off.** They are owned by a hidden `system` user that is excluded from `/api/users` and `hasUsers`. The owner keeps the key valid when authentication is enabled later; it cannot log in.
+- **Credits come from provider responses; DeepSeek and OpenCode cost is an estimate.** `creditsUsed` is extracted from the final response body (`creditsUsed`, `credits_used`, `usage.credits`, `usage.creditsUsed`, `data.creditsUsed`, `data.credits_used`), so Firecrawl v2 search reports its `creditsUsed` and generic adapters report `usage.credits`. DeepSeek and OpenCode do not report provider credits; they log fixed `costUsd` estimates of `$0.00075` and `$0.01` per successful routed search. Failed requests and responses with no numeric credit field stay `null`; analytics sums treat `null` as 0. The normalized v2 envelope always sets `creditsUsed` (to `0` when an adapter omits it), so DeepSeek and OpenCode v2 or `/api/search` rows log `creditsUsed: 0` while v1 rows log `null`.
+- **Analytics is derived from retained `proxy_logs` rows.** Log cleanup deletes rows older than `logging.retentionDays` at startup and hourly; `/api/analytics` reads no other store, so older windows contain only surviving rows (or zeros). Deleting a key or user keeps request logs via LEFT JOIN with null names.
 
 ## Related docs
 

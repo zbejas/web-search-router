@@ -65,6 +65,11 @@ describe("provider adapters", () => {
       expect(body.query).toBe("hello");
       expect(body.count).toBe(5);
       expect(body.need_content).toBe(true);
+
+      const logs = ctx.runtime.logger.query({ limit: 10 }).rows;
+      expect(logs.length).toBe(3);
+      expect(logs.every((row) => row.costUsd === 0.00075)).toBe(true);
+      expect(logs.some((row) => row.creditsUsed === null)).toBe(true);
     } finally {
       upstream.close();
       ctx.close();
@@ -116,6 +121,10 @@ describe("provider adapters", () => {
       expect(opencodeRequest?.headers["x-org-id"]).toBe("org-test");
       const body = JSON.parse(opencodeRequest!.body!) as Record<string, unknown>;
       expect(body).toEqual({ query: "latest bun release", providerID: "opencode" });
+
+      const log = ctx.runtime.logger.query({ limit: 1 }).rows[0];
+      expect(log?.costUsd).toBe(0.01);
+      expect(log?.creditsUsed).toBe(0);
     } finally {
       upstream.close();
       ctx.close();
@@ -345,9 +354,15 @@ describe("provider adapters", () => {
       expect(response.status).toBe(200);
       const payload = (await response.json()) as {
         data: { web: { title: string; url: string }[] };
+        creditsUsed: number;
       };
       expect(payload.data.web[0]?.title).toBe("Generic mock");
+      expect(payload.creditsUsed).toBe(1);
       expect(upstream.requests[0]?.path).toBe("/search");
+
+      const log = ctx.runtime.logger.query({ limit: 1 }).rows[0];
+      expect(log?.creditsUsed).toBe(1);
+      expect(log?.costUsd).toBeNull();
     } finally {
       upstream.close();
       ctx.close();

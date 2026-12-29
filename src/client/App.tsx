@@ -10,6 +10,7 @@ import { ToastContainer } from "./components/ToastContainer";
 import { useToast } from "./hooks/useToast";
 import { LoginPage } from "./pages/Login";
 import { OverviewPage } from "./pages/Overview";
+import { AnalyticsPage } from "./pages/Analytics";
 import { ProvidersPage } from "./pages/Providers";
 import { RoutingPage } from "./pages/Routing";
 import { LogsPage } from "./pages/Logs";
@@ -76,6 +77,7 @@ function Shell() {
         onOpenCommand={() => setCommandOpen(true)}
       >
         {tab === "overview" ? <OverviewPage onNavigate={go} onAddProvider={openAddProvider} /> : null}
+        {tab === "analytics" ? <AnalyticsPage /> : null}
         {tab === "providers" ? (
           <ProvidersPage
             autoOpen={addProviderIntent}

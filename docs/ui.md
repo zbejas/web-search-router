@@ -28,11 +28,12 @@ The UI has no separate router dependency; it uses hash navigation (`#/overview`,
 | `src/client/components/RouteBoard.tsx` | Primary/standby route chain with priority, health, credits, requests, success, latency. |
 | `src/client/components/ProviderForm.tsx` | Add/edit provider dialog, type cards, presets, JSON config editor. |
 | `src/client/pages/Login.tsx` | Login and first-run admin setup. |
-| `src/client/pages/Overview.tsx` | Metrics, route board, health envelope, traffic chart, events, provider ledger. |
+| `src/client/pages/Overview.tsx` | Metrics, route board, health envelope, traffic chart, events, provider ledger, analytics and log links. |
+| `src/client/pages/Analytics.tsx` | Usage analytics: range presets and date inputs, filters, stacked per-key chart, summary cards, breakdown panels. |
 | `src/client/pages/Providers.tsx` | Provider table, filters, reorder, test, enable/disable, delete. |
 | `src/client/pages/Routing.tsx` | Priority chain, recovery policy, last-resort toggle, time budget. |
-| `src/client/pages/Logs.tsx` | Filtered request log, expandable attempt chain and redacted bodies. |
-| `src/client/pages/Access.tsx` | Users tab, API keys tab, create/reset/revoke flows. |
+| `src/client/pages/Logs.tsx` | Filtered request log with key and credit/spend columns, key filter, expandable attempt chain and redacted bodies. |
+| `src/client/pages/Access.tsx` | Users tab, API keys tab with scope editing, create/edit scopes/reset/revoke flows. |
 | `src/client/pages/Settings.tsx` | Auth toggle/setup, password change, rate limit, logging, deployment info, reset. |
 
 ## How it works
@@ -62,9 +63,12 @@ Shell:
 
 The sidebar rail spans the full page height above 980 px: the navigation block is sticky and the theme/user/version footer is anchored to the bottom of the rail. It becomes a drawer at 980 px and below. The closed drawer is `inert` and `aria-hidden`; the hamburger exposes `aria-expanded`/`aria-controls`, opening moves focus to the first nav item, Escape closes the drawer, and focus returns to the hamburger. The top bar shows the active page title, description, a command-palette button, and a date badge.
 
+`TABS` order is `overview`, `analytics`, `providers`, `routing`, `logs`, `access`, `settings`; `NAV_ITEMS` and the command palette mirror that order. Analytics is reachable at `#/analytics`, from the rail, from the command palette, and from Overview's `Open analytics` link.
+
 ### Data loading
 
 - Overview polls `/api/overview` every 8 seconds and pauses when `document.hidden`.
+- Analytics loads `/api/analytics` on mount and whenever the date range or filters change; it polls silently every 15 seconds while `document.hidden` is false.
 - Providers polls every 10 seconds.
 - Logs polls every 10 seconds only when no row is expanded.
 - Routing and Settings load once and after saves.
@@ -74,6 +78,35 @@ The sidebar rail spans the full page height above 980 px: the navigation block i
 - Overview counts only `health === "healthy"` as healthy. Unverified and auto-disabled providers are reported separately; zero-traffic rates and latencies render as `—`, not `0%`/`0ms`.
 - Firecrawl providers expose a credit snapshot from the `/v2/team/credit-usage` probe. `CreditBadge` shows remaining credits in the route board and provider table; the badge tooltip carries the plan size, reset date, and last check time. Zero credits render as bad; the last tenth of the plan renders as a warning. Standby rows also state the credit reset date inline when `creditsPeriodEnd` is known, so a quota-disabled Firecrawl provider shows when it can recover without opening the tooltip.
 - OpenCode providers expose a billing snapshot from the Console probe. Without a balance, `CreditBadge` shows the **web-search spend** for the configured usage range (`$X / 30d`); the tooltip lists the web-search spend + request count, available balance, and billing mode. The provider test panel's Billing row shows the same web-search figure. The workspace total spend is deliberately not displayed (it includes inference this router does not cause).
+
+### Analytics page
+
+The Analytics page (`#/analytics`) is a usage ledger over `proxy_logs` served by `GET /api/analytics`.
+
+- **Range:** `7D`, `30D`, `90D` presets plus native `From` and `To` date inputs. Presets end today and include the selected number of local days (`7D` starts 6 days ago). Changing either date switches the preset to `custom`. The page converts local day boundaries to UTC SQLite timestamps (`YYYY-MM-DD HH:MM:SS`) before calling the API, sends `bucket=hour` only when `from === to`, and otherwise sends `bucket=day`. Both dates are required, dates must be valid, and `from` must be on or before `to`; invalid ranges show `ErrorNotice` and block the request.
+- **Filters:** key, operation (all seven operations including `proxy`), and provider selectors combine with AND; `Clear filters` appears when any is active. Key options accumulate from `byKey` rows in loaded reports, and provider options come from `GET /api/providers`.
+- **Refresh and polling:** the `Refresh` button triggers a non-silent load; a 15 second interval polls silently while the tab is visible.
+- **Summary cards:** `Credits`, `Spend (USD)`, `Requests` with success/error counts, and `Top key` (highest credits, then requests; shows a dash when there is no usage).
+- **Usage trend chart:** stacked `BarChart` by key with a `Credits` / `Spend` / `Requests` metric toggle. The top seven named keys by the selected metric are drawn individually, plus `Anonymous` when present; remaining keys aggregate into `Other keys`. Legend rows show per-series totals. Zero requests shows `No usage in this window`.
+- **Breakdown tables:** `Usage by API key` lists key, owner, requests, credits, spend, errors, and last use; clicking a row or its expand button reveals per-key `Operations` and `Providers` tables from `byKeyOperation` and `byKeyProvider`. `Usage by operation` and `Usage by provider` panels sit below; `Usage by user` renders only when auth is enabled.
+- **States:** first load shows skeleton cards, chart, and table; a failed initial load renders `LoadError` with Retry; later errors render `ErrorNotice` while keeping the loaded report; each panel has an `EmptyState` for zero rows.
+
+### Access and key scopes
+
+The Access page has `Users` and `API keys` tabs. Admins see all keys from `GET /api/keys`; non-admins see their own keys from `GET /api/keys/mine`.
+
+- Active keys expose an `Edit scopes` button that opens the scopes dialog; revoked keys do not.
+- The dialog loads the key's current scopes and uses the same scope picker as key creation (`all operations` plus `search`, `scrape`, `crawl`, `map`, `extract`, `batch_scrape`).
+- Saving sends `PATCH /api/keys/:id` for admins and `PATCH /api/keys/mine/:id` for non-admins, updating the key in place. The dialog states that changes apply immediately to new requests.
+- At least one scope is required: the dialog disables `Save scopes` when the selection is empty, shows `At least one scope is required.`, and the submit handler refuses an empty selection before calling the API. Selecting `all operations` sets `["*"]`; selecting a narrow scope while `all operations` is active clears the wildcard first.
+- Success shows a `Scopes updated` toast and reloads the key table; API errors render in the dialog with `ErrorNotice`.
+
+### Request logs
+
+The Logs page filters requests by search text, status, provider, operation, key, and a local `datetime-local` range converted to SQLite UTC. The `Key` drop-down is populated from `GET /api/keys` for admins and `GET /api/keys/mine` for non-admins.
+
+- **Key column:** shows `keyName`, or `Deleted key` when a key ID has no matching key row, or `Anonymous` when there is no key; a second line joins owner username and key prefix with `·` when present. Expanded details also show the key ID, key name, owner, client IP, and error kind.
+- **Credits column:** shows `creditsUsed` or a dash when null, with `costUsd` beneath it only when greater than 0. The server supplies `keyName`, `keyPrefix`, `keyUsername`, `creditsUsed`, and `costUsd` on each row.
 
 ### Design system
 
@@ -126,6 +159,13 @@ The sidebar rail spans the full page height above 980 px: the navigation block i
 - **A provider secret is shown only once.** `apiKeySet`/`apiKeyHint` identify a saved key; clearing requires the “Clear saved key” checkbox, which sends `apiKey: ""`.
 - **Reorder uses the full sorted provider list, not the filtered table.** Moving a row while a filter is active still computes order across all providers.
 - **Logs are already redacted by the server.** Do not add client-side secret rendering; the body shown is what SQLite stored.
+- **Credits are provider-reported; unknown values render as dash in Logs and 0 in analytics totals.** `creditsUsed` comes from provider response bodies. The Logs table shows a dash when `creditsUsed` is null; analytics sums treat nulls as 0, so totals and breakdowns show 0 (the chart footnote states that requests without a reported credit value count as 0 credits).
+- **OpenCode and DeepSeek spend is an estimate.** `costUsd` is a fixed per-request estimate (`$0.01` OpenCode, `$0.00075` DeepSeek) computed from successful routed searches, not a provider invoice; the Analytics Spend card labels it `Computed from provider rates`.
+- **Sub-cent spend uses extra decimals.** Nonzero spend below one cent renders with four to six decimal places; zero renders as `$0.00`, and provider billing totals keep two decimals.
+- **Analytics only covers retained log rows.** The page reads `GET /api/analytics` from `proxy_logs`; cleanup removes rows older than `logging.retentionDays`, so older ranges show partial or zero usage. There is no separate analytics store.
+- **Usage by user is hidden when auth is disabled.** The panel renders only when `/api/auth/state` reports `enabled: true`; owner data still appears inline in the API key table.
+- **Analytics date inputs use local days converted to UTC.** `From` is local midnight and `To` is local 23:59:59, then both are converted to UTC SQLite timestamps; a single-day range sends `bucket=hour` and a multi-day range sends `bucket=day`.
+- **The Analytics key filter is report-derived.** Options accumulate from `byKey` rows returned by loaded reports, not from `/api/keys`, so a key with no matching usage in any loaded range does not appear in the dropdown.
 - **Overview chart empty state is expected on a fresh database.** Send a search or proxy request to populate it.
 - **Credit data is a probe snapshot, not live billing.** `creditsCheckedAt` states its age. Firecrawl `readiness` mode never populates credits; use `auto`/`credit` with an API key.
 - **The probe dialog explains quota failures.** A failed probe shows the failure kind, the persisted balance, and a note that an exhausted balance disables the provider immediately instead of counting toward the failure threshold; other failures keep the threshold note.

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Activity,
+  BarChart3,
   Command,
   KeyRound,
   LayoutDashboard,
@@ -25,6 +26,7 @@ import { Badge } from "./ui";
 
 const NAV_ITEMS: { tab: Tab; label: string; icon: typeof LayoutDashboard; hint: string }[] = [
   { tab: "overview", label: "Overview", icon: LayoutDashboard, hint: "Routing board and live health" },
+  { tab: "analytics", label: "Analytics", icon: BarChart3, hint: "Credits, spend, and usage by key" },
   { tab: "providers", label: "Providers", icon: ListTree, hint: "Add, test, and order upstreams" },
   { tab: "routing", label: "Routing", icon: Route, hint: "Priority and recovery policy" },
   { tab: "logs", label: "Request logs", icon: ScrollText, hint: "Attempts, latency, and errors" },

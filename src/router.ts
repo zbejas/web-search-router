@@ -13,10 +13,16 @@ import type { SettingsService } from "./settings";
 import type { Logger } from "./logger";
 import {
   bodyToLogText,
+  extractCreditsUsed,
   redactHeaders,
   responseToLogText,
+  safeJsonParse,
   shouldCountAgainstProvider,
 } from "./utils";
+
+function finiteNonNegative(value: number | undefined): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+}
 
 export interface RouteInput {
   request: Request;
@@ -245,6 +251,10 @@ export class RouterService {
             started,
             null,
             null,
+            {
+              creditsUsed: execution.creditsUsed,
+              costUsd: execution.costUsd,
+            },
           );
         }
 
@@ -345,9 +355,16 @@ export class RouterService {
     started: number,
     error: string | null,
     errorKind: import("./types").FailureKind | null,
+    usage: { creditsUsed?: number; costUsd?: number } | null = null,
   ): Promise<RouteOutput> {
     const durationMs = Date.now() - started;
     const body = await response.arrayBuffer();
+    let creditsUsed = usage ? finiteNonNegative(usage.creditsUsed) : null;
+    if (creditsUsed === null && usage !== null && body.byteLength > 0) {
+      const parsed = safeJsonParse(new TextDecoder().decode(body));
+      if (parsed !== null) creditsUsed = extractCreditsUsed(parsed);
+    }
+    const costUsd = usage ? finiteNonNegative(usage.costUsd) : null;
     const headers = copyResponseHeaders(
       response,
       routerHeaders(input.requestId, attempts, provider, durationMs),
@@ -383,6 +400,8 @@ export class RouterService {
       errorKind,
       keyId: input.keyId,
       clientIp: input.clientIp,
+      creditsUsed,
+      costUsd,
     };
     this.logger.log(logInput);
 

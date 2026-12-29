@@ -61,14 +61,18 @@ Web Search Router puts one stable endpoint in front of all of them:
   of provider.
 - **Encrypted secrets.** Provider keys are AES-GCM encrypted at rest with a local
   `master.key`; request logs redact credentials.
+- **Editable API key scopes.** Narrow or widen an active key in the dashboard without
+  reissuing it, for example remove `scrape` from a key that only needs search.
+  Changes apply on the next request.
 - **One control plane.** Providers, priority, policy, auth, rate limits, retention,
-  users, and API keys are all editable in the dashboard. No `.env`.
+  users, API keys, and usage analytics are all in the dashboard. No `.env`.
 
 ## Highlights
 
 | | |
 |---|---|
 | **Route board** | See the primary lane, standby lane, priority, health, request count, success rate, and latency at a glance. Reorder without leaving the board. |
+| **Usage analytics** | Per-key credits and spend, request splits by operation and provider, per-user usage when auth is enabled, a calendar date range with 7D/30D/90D presets, and a stacked per-key trend chart. |
 | **Health state machine** | `unknown` → `healthy` / `unhealthy`, with configurable failure thresholds, scheduled probes, automatic recovery, and manual tests. |
 | **Firecrawl passthrough** | Search, scrape, crawl, map, extract, batch scrape, and unknown `/v1`/`/v2` paths pass through with the upstream status and body intact. |
 | **Provider presets** | Firecrawl, DeepSeek, OpenCode Web Search, Tavily, Brave, SearXNG, Exa, Serper, DuckDuckGo, Google CSE, SerpAPI, SearchApi, ScrapingDog, ValueSERP, Zenserp, Kagi, You.com, NewsAPI, GNews, Hacker News, GitHub, Stack Exchange, Reddit, Crossref, Semantic Scholar, and Google Books. |
@@ -203,8 +207,8 @@ already published image, tag, or release is left alone. The workflow lives in
 | [docs/design.md](docs/design.md) | Visual system, components, responsive rules |
 | [docs/architecture.md](docs/architecture.md) | Runtime, routing engine, health state machine, persistence |
 | [docs/providers.md](docs/providers.md) | Provider types, config, probes, adding adapters |
-| [docs/api.md](docs/api.md) | Proxy, search, management API, auth, errors |
-| [docs/ui.md](docs/ui.md) | Dashboard structure and data flow |
+| [docs/api.md](docs/api.md) | Proxy, search, management API, analytics, auth, errors |
+| [docs/ui.md](docs/ui.md) | Dashboard structure, analytics, key scope editing, data flow |
 | [docs/testing.md](docs/testing.md) | Test layers, isolation, live smoke tests |
 | [docs/migration.md](docs/migration.md) | Upgrading from `firecrawl_router` |
 | [AGENTS.md](AGENTS.md) | Task routing for coding agents |

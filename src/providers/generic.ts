@@ -7,6 +7,7 @@ import type {
   Settings,
 } from "../types";
 import {
+  extractCreditsUsed,
   getPath,
   isHttpUrl,
   renderTemplate,
@@ -883,13 +884,19 @@ export const genericAdapter: ProviderAdapter = {
         };
       }
       const results = normalizeResults(payload, config, parsed.limit);
-      const searchResponse: SearchResponse = { results, raw: payload };
+      const creditsUsed = extractCreditsUsed(payload);
+      const searchResponse: SearchResponse = {
+        results,
+        raw: payload,
+        ...(creditsUsed !== null ? { creditsUsed } : {}),
+      };
       return {
         ok: true,
         response: jsonResponse(searchResponse),
         failureKind: null,
         error: null,
         searchResponse,
+        ...(creditsUsed !== null ? { creditsUsed } : {}),
       };
     } catch (error) {
       const message = error instanceof Error ? error.message : "Network error";

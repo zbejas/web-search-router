@@ -85,7 +85,7 @@ export function OverviewPage({
   onNavigate,
   onAddProvider,
 }: {
-  onNavigate: (tab: "providers" | "routing" | "logs") => void;
+  onNavigate: (tab: "providers" | "routing" | "logs" | "analytics") => void;
   onAddProvider: () => void;
 }) {
   const { push } = useToast();
@@ -398,16 +398,21 @@ export function OverviewPage({
               </ResponsiveContainer>
             </div>
           )}
-          <div className="mt-3 flex items-center gap-4 border-t border-line pt-3">
+          <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line pt-3">
             <span className="flex items-center gap-1.5 font-mono text-[9px] text-dim">
               <span className="h-1.5 w-4 bg-accent" /> requests
             </span>
             <span className="flex items-center gap-1.5 font-mono text-[9px] text-dim">
               <span className="h-1.5 w-4 border-t border-dashed border-bad" /> errors
             </span>
-            <button className="ml-auto text-[10px] text-muted hover:text-ink" onClick={() => onNavigate("logs")}>
-              Open request logs
-            </button>
+            <span className="ml-auto flex items-center gap-3">
+              <button className="text-[10px] text-muted hover:text-ink" onClick={() => onNavigate("analytics")}>
+                Open analytics
+              </button>
+              <button className="text-[10px] text-muted hover:text-ink" onClick={() => onNavigate("logs")}>
+                Open request logs
+              </button>
+            </span>
           </div>
         </Panel>
 

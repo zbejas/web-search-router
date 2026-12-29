@@ -257,6 +257,248 @@ describe("auth and API key enforcement", () => {
     }
   });
 
+  test("admin key scope updates take effect on the next request", async () => {
+    const ctx = await createTestContext();
+    const upstream = startMockUpstream();
+    try {
+      await request(ctx.app, "/api/providers", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          id: "firecrawl",
+          type: "firecrawl",
+          baseUrl: upstream.url,
+          priority: 100,
+        }),
+      });
+      const cookie = await setupAdmin(ctx);
+      const { key, id } = await createKey(ctx, cookie, ["search"]);
+
+      expect((await search(ctx, { authorization: `Bearer ${key}` })).status).toBe(200);
+
+      const scrape = () =>
+        request(ctx.app, "/v1/scrape", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${key}`,
+          },
+          body: JSON.stringify({ url: "https://example.com" }),
+        });
+      expect((await scrape()).status).toBe(403);
+
+      const widen = await request(ctx.app, `/api/keys/${id}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json", cookie },
+        body: JSON.stringify({ scopes: ["search", "scrape"] }),
+      });
+      expect(widen.status).toBe(200);
+      expect(((await widen.json()) as { scopes: string[] }).scopes).toEqual(["search", "scrape"]);
+      expect((await scrape()).status).toBe(200);
+
+      const narrow = await request(ctx.app, `/api/keys/${id}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json", cookie },
+        body: JSON.stringify({ scopes: ["search"] }),
+      });
+      expect(narrow.status).toBe(200);
+      expect((await scrape()).status).toBe(403);
+
+      const wildcard = await request(ctx.app, `/api/keys/${id}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json", cookie },
+        body: JSON.stringify({ scopes: ["*", "search"] }),
+      });
+      expect(wildcard.status).toBe(200);
+      expect(((await wildcard.json()) as { scopes: string[] }).scopes).toEqual(["*"]);
+      expect((await scrape()).status).toBe(200);
+    } finally {
+      upstream.close();
+      ctx.close();
+    }
+  });
+
+  test("key PATCH routes validate bodies and handle unknown or revoked keys", async () => {
+    const ctx = await createTestContext();
+    try {
+      const cookie = await setupAdmin(ctx);
+      const { id } = await createKey(ctx, cookie, ["search"]);
+
+      const notArray = await request(ctx.app, `/api/keys/${id}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json", cookie },
+        body: JSON.stringify({ scopes: "search" }),
+      });
+      expect(notArray.status).toBe(400);
+      expect(((await notArray.json()) as { error: string }).error).toBe(
+        "scopes must be an array of strings",
+      );
+
+      const nonString = await request(ctx.app, `/api/keys/${id}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json", cookie },
+        body: JSON.stringify({ scopes: ["search", 1] }),
+      });
+      expect(nonString.status).toBe(400);
+      expect(((await nonString.json()) as { error: string }).error).toBe(
+        "scopes must be an array of strings",
+      );
+
+      const empty = await request(ctx.app, `/api/keys/${id}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json", cookie },
+        body: JSON.stringify({ scopes: [] }),
+      });
+      expect(empty.status).toBe(400);
+      expect(((await empty.json()) as { error: string }).error).toBe(
+        "At least one scope is required",
+      );
+
+      const invalid = await request(ctx.app, `/api/keys/${id}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json", cookie },
+        body: JSON.stringify({ scopes: ["nope"] }),
+      });
+      expect(invalid.status).toBe(400);
+      expect(((await invalid.json()) as { error: string }).error).toBe(
+        "Invalid API key scope: nope",
+      );
+
+      const deduped = await request(ctx.app, `/api/keys/${id}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json", cookie },
+        body: JSON.stringify({ scopes: ["scrape", "scrape"] }),
+      });
+      expect(deduped.status).toBe(200);
+      const dedupedRow = (await deduped.json()) as {
+        scopes: string[];
+        username: string;
+        keyPrefix: string;
+      };
+      expect(dedupedRow.scopes).toEqual(["scrape"]);
+      expect(dedupedRow.username).toBe("admin");
+      expect(dedupedRow.keyPrefix.length).toBeGreaterThan(0);
+
+      const unknown = await request(ctx.app, "/api/keys/does-not-exist", {
+        method: "PATCH",
+        headers: { "content-type": "application/json", cookie },
+        body: JSON.stringify({ scopes: ["search"] }),
+      });
+      expect(unknown.status).toBe(404);
+      expect(((await unknown.json()) as { error: string }).error).toBe(
+        "Key not found or already revoked",
+      );
+
+      expect(
+        (
+          await request(ctx.app, `/api/keys/${id}`, {
+            method: "DELETE",
+            headers: { cookie },
+          })
+        ).status,
+      ).toBe(200);
+      const revoked = await request(ctx.app, `/api/keys/${id}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json", cookie },
+        body: JSON.stringify({ scopes: ["search"] }),
+      });
+      expect(revoked.status).toBe(404);
+      expect(((await revoked.json()) as { error: string }).error).toBe(
+        "Key not found or already revoked",
+      );
+    } finally {
+      ctx.close();
+    }
+  });
+
+  test("mine key updates respect ownership and non-admins cannot use the admin route", async () => {
+    const ctx = await createTestContext();
+    try {
+      const adminCookie = await setupAdmin(ctx);
+      const createdUser = await request(ctx.app, "/api/users", {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie: adminCookie },
+        body: JSON.stringify({ username: "viewer", password: "password123", role: "user" }),
+      });
+      expect(createdUser.status).toBe(201);
+      const login = await request(ctx.app, "/api/auth/login", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ username: "viewer", password: "password123" }),
+      });
+      const viewerCookie = cookieFrom(login)!;
+
+      const viewerKeyResponse = await request(ctx.app, "/api/keys/mine", {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie: viewerCookie },
+        body: JSON.stringify({ name: "viewer-key", scopes: ["search"] }),
+      });
+      expect(viewerKeyResponse.status).toBe(201);
+      const viewerKey = (await viewerKeyResponse.json()) as { id: string };
+
+      const adminKey = await createKey(ctx, adminCookie, ["search"]);
+
+      const forbidden = await request(ctx.app, `/api/keys/${viewerKey.id}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json", cookie: viewerCookie },
+        body: JSON.stringify({ scopes: ["*"] }),
+      });
+      expect(forbidden.status).toBe(403);
+
+      const notOwned = await request(ctx.app, `/api/keys/mine/${adminKey.id}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json", cookie: viewerCookie },
+        body: JSON.stringify({ scopes: ["*"] }),
+      });
+      expect(notOwned.status).toBe(404);
+      expect(((await notOwned.json()) as { error: string }).error).toBe(
+        "Key not found or already revoked",
+      );
+
+      const mineInvalid = await request(ctx.app, `/api/keys/mine/${viewerKey.id}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json", cookie: viewerCookie },
+        body: JSON.stringify({ scopes: [] }),
+      });
+      expect(mineInvalid.status).toBe(400);
+      expect(((await mineInvalid.json()) as { error: string }).error).toBe(
+        "At least one scope is required",
+      );
+
+      const ownUpdate = await request(ctx.app, `/api/keys/mine/${viewerKey.id}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json", cookie: viewerCookie },
+        body: JSON.stringify({ scopes: ["scrape"] }),
+      });
+      expect(ownUpdate.status).toBe(200);
+      expect(((await ownUpdate.json()) as { scopes: string[] }).scopes).toEqual(["scrape"]);
+
+      const unauthenticated = await request(ctx.app, `/api/keys/mine/${viewerKey.id}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ scopes: ["search"] }),
+      });
+      expect(unauthenticated.status).toBe(401);
+
+      expect(
+        (
+          await request(ctx.app, `/api/keys/mine/${viewerKey.id}`, {
+            method: "DELETE",
+            headers: { cookie: viewerCookie },
+          })
+        ).status,
+      ).toBe(200);
+      const afterRevoke = await request(ctx.app, `/api/keys/mine/${viewerKey.id}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json", cookie: viewerCookie },
+        body: JSON.stringify({ scopes: ["search"] }),
+      });
+      expect(afterRevoke.status).toBe(404);
+    } finally {
+      ctx.close();
+    }
+  });
+
   test("enabling auth without users returns needsSetup", async () => {
     const ctx = await createTestContext();
     try {

@@ -169,6 +169,15 @@ export const SETTINGS_SCHEMA: SettingsField[] = [
     min: 1,
     max: 100_000,
   },
+  {
+    path: "beta.firecrawlPassthrough",
+    group: "beta",
+    label: "Legacy Firecrawl passthrough (beta)",
+    description:
+      "Re-enables Firecrawl scrape, crawl, map, extract, batch scrape, and proxy passthrough paths. Off by default; search remains available.",
+    type: "boolean",
+    default: false,
+  },
 ];
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -195,6 +204,9 @@ export const DEFAULT_SETTINGS: Settings = {
   rateLimit: {
     enabled: false,
     rpm: 60,
+  },
+  beta: {
+    firecrawlPassthrough: false,
   },
 };
 

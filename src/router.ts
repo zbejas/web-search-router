@@ -64,12 +64,13 @@ function sortByPriority(a: ProviderRecord, b: ProviderRecord): number {
 export function orderCandidates(
   providers: ProviderRecord[],
   operation: Operation,
+  settings?: Settings,
 ): { primary: ProviderRecord[]; lastResort: ProviderRecord[]; supporting: ProviderRecord[] } {
   const supporting = providers
     .filter((provider) => provider.enabled)
     .filter((provider) => {
       try {
-        return getAdapter(provider.type).supports(provider, operation);
+        return getAdapter(provider.type).supports(provider, operation, settings);
       } catch {
         return false;
       }
@@ -119,7 +120,7 @@ export class RouterService {
     const url = new URL(input.request.url);
     const operation = detectOperation(url.pathname);
     const allProviders = await this.providers.listInternal();
-    const { primary, lastResort, supporting } = orderCandidates(allProviders, operation);
+    const { primary, lastResort, supporting } = orderCandidates(allProviders, operation, settings);
 
     if (supporting.length === 0) {
       const enabled = allProviders.filter((provider) => provider.enabled);

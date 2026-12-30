@@ -294,7 +294,8 @@ describe("auth and API key enforcement", () => {
       });
       expect(widen.status).toBe(200);
       expect(((await widen.json()) as { scopes: string[] }).scopes).toEqual(["search", "scrape"]);
-      expect((await scrape()).status).toBe(200);
+      expect((await scrape()).status).toBe(501);
+      expect(upstream.requests.length).toBe(1);
 
       const narrow = await request(ctx.app, `/api/keys/${id}`, {
         method: "PATCH",
@@ -311,7 +312,8 @@ describe("auth and API key enforcement", () => {
       });
       expect(wildcard.status).toBe(200);
       expect(((await wildcard.json()) as { scopes: string[] }).scopes).toEqual(["*"]);
-      expect((await scrape()).status).toBe(200);
+      expect((await scrape()).status).toBe(501);
+      expect(upstream.requests.length).toBe(1);
     } finally {
       upstream.close();
       ctx.close();

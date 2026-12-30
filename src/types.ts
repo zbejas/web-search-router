@@ -185,6 +185,9 @@ export interface Settings {
     enabled: boolean;
     rpm: number;
   };
+  beta: {
+    firecrawlPassthrough: boolean;
+  };
 }
 
 export interface AuthUser {

@@ -106,6 +106,36 @@ test("routing policy and settings persist across reloads", async ({ page }) => {
   await page.getByRole("button", { name: "Save settings" }).click();
 });
 
+test("beta Firecrawl passthrough setting defaults off, persists, and restores off", async ({ page }) => {
+  await page.goto("/#/settings");
+  const toggle = page.getByRole("switch", { name: "Legacy Firecrawl passthrough" });
+  await expect(toggle).toHaveAttribute("aria-checked", "false");
+  await expect(page.getByText("off (default)", { exact: true })).toBeVisible();
+  await expect(page.getByText("beta", { exact: true })).toBeVisible();
+
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByText("on", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Save settings" }).click();
+  await expect(page.getByText("Settings saved")).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("switch", { name: "Legacy Firecrawl passthrough" })).toHaveAttribute(
+    "aria-checked",
+    "true",
+  );
+
+  const enabled = page.getByRole("switch", { name: "Legacy Firecrawl passthrough" });
+  await enabled.click();
+  await expect(enabled).toHaveAttribute("aria-checked", "false");
+  await page.getByRole("button", { name: "Save settings" }).click();
+  await expect(page.getByText("Settings saved")).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("switch", { name: "Legacy Firecrawl passthrough" })).toHaveAttribute(
+    "aria-checked",
+    "false",
+  );
+});
+
 test("provider order can be changed from providers and the route board", async ({ page }) => {
   await page.goto("/#/providers");
   await page.getByRole("button", { name: "Raise Secondary Firecrawl" }).click();
@@ -243,7 +273,7 @@ test("API key scopes can be edited from access", async ({ page }) => {
   await expect(reopen).toHaveCount(0);
   await expect(row.getByText("scrape", { exact: true })).toBeVisible();
 
-  expect((await scrape()).status()).toBe(200);
+  expect((await scrape()).status()).toBe(501);
   const search = await page.request.post("/v2/search", {
     headers: { authorization: `Bearer ${apiKey.key}` },
     data: { query: "e2e scope search", limit: 1 },
@@ -280,11 +310,11 @@ test("analytics shows per-key usage, breakdowns, chart metrics, and date control
     data: { query: "analytics b", limit: 1 },
   });
   expect(bSearch.status()).toBe(200);
-  const bScrape = await page.request.post("/v1/scrape", {
+  const bSearchTwo = await page.request.post("/v2/search", {
     headers: auth(keyB.key),
-    data: { url: "https://example.com" },
+    data: { query: "analytics b 2", limit: 1 },
   });
-  expect(bScrape.status()).toBe(200);
+  expect(bSearchTwo.status()).toBe(200);
 
   await page.goto("/#/analytics");
   await expect(page.getByRole("heading", { name: "Credit analytics", level: 2 })).toBeVisible();
@@ -305,7 +335,7 @@ test("analytics shows per-key usage, breakdowns, chart metrics, and date control
   await expect(rowA.locator("td").nth(2)).toHaveText("2");
   await expect(rowA.locator("td").nth(3)).toHaveText("4");
   await expect(rowB.locator("td").nth(2)).toHaveText("2");
-  await expect(rowB.locator("td").nth(3)).toHaveText("2");
+  await expect(rowB.locator("td").nth(3)).toHaveText("4");
 
   await page.getByRole("button", { name: "Show breakdown for e2e-analytics-a" }).click();
   const detail = page.locator('td[colspan="8"]');

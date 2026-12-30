@@ -2,7 +2,7 @@
 
 ## Overview
 
-Web Search Router is a Bun/Elysia service that fronts multiple web search providers. It exposes Firecrawl-compatible `/v1/*` and `/v2/*` paths plus a unified `/api/search` endpoint, selects a provider by priority and health, fails over on provider-caused errors, and keeps a SQLite record of every attempt. A browser dashboard edits the same state the router reads on the next request.
+Web Search Router is a Bun/Elysia service that fronts multiple web search providers. It exposes Firecrawl-compatible search paths `/v1/search`, `/v2/search`, `/api/search`, and `/search`, selects a provider by priority and health, fails over on provider-caused errors, and keeps a SQLite record of every attempt. Every provider adapter supports `search` by default; non-search operations return `501` before any upstream call unless the opt-in `beta.firecrawlPassthrough` setting restores legacy Firecrawl passthrough at runtime. A browser dashboard edits the same state the router reads on the next request.
 
 The router is deliberately state-based, not connection-based: provider health, priorities, configuration, auth, and policy all live in SQLite. The only in-memory state is the rate-limit window and the probe scheduler's in-flight guard.
 
@@ -11,7 +11,7 @@ The router is deliberately state-based, not connection-based: provider health, p
 | File | Purpose |
 |---|---|
 | `src/index.tsx` | CLI entry; parses `--port`, `--host`, `--data-dir`; starts the app and background jobs; handles shutdown. |
-| `src/app.ts` | `createRuntime()` and `createApp()`; HTTP routes, auth middleware, proxy handler, management API, static assets. |
+| `src/app.ts` | `createRuntime()` and `createApp()`; HTTP routes, auth middleware, routed search handler, management API, static assets. |
 | `src/config.ts` | CLI parsing, runtime paths, version, data-directory creation. |
 | `src/db.ts` | SQLite schema creation, in-place migrations, legacy `proxy.db` copy. |
 | `src/types.ts` | Shared provider, routing, log, analytics, settings, auth, and adapter result types. |
@@ -28,7 +28,7 @@ The router is deliberately state-based, not connection-based: provider health, p
 | `src/providers/store.ts` | Provider CRUD, secret encryption/decryption, health transitions, event history, request stats. |
 | `src/providers/types.ts` | `ProviderAdapter` contract and adapter metadata/result types. |
 | `src/providers/shared.ts` | Shared adapter helpers: search parsing, stable result sorting, status classification, timed fetch, hints. |
-| `src/providers/firecrawl.ts` | Firecrawl passthrough, `/api/search` bridge, readiness/credit probes. |
+| `src/providers/firecrawl.ts` | Firecrawl search adapter with opt-in beta passthrough, `/api/search` bridge, readiness/credit probes. |
 | `src/providers/deepseek.ts` | DeepSeek `POST /v1/tools/search` adapter. |
 | `src/providers/opencode.ts` | OpenCode Console `POST /console/api/websearch` adapter. |
 | `src/providers/serapi.ts` | SerpApi `GET /search.json` adapter with free `/account` credit probe. |
@@ -77,10 +77,10 @@ client
   -> RouterService.route():
        detectOperation(path)
        load providers, decrypt keys
-       orderCandidates(): enabled + capability + priority
+       orderCandidates(providers, operation, settings): enabled + adapter.supports(provider, operation, settings) + priority
        primary phase: health !== unhealthy
        last-resort phase: health === unhealthy (if enabled)
-       adapter.execute() with remaining total budget
+       adapter.execute() with current settings and remaining total budget
        success -> recordSuccess(), materialize response
        failure -> recordFailure() when provider-caused, continue or stop
   -> finalize(): buffer response, extract usage on success, add x-router-* headers, write one log row
@@ -89,11 +89,11 @@ client
 
 Only successful routed requests carry usage metadata. `RouterService.finalize()` reads `creditsUsed` and `costUsd` from the adapter execution and, when `creditsUsed` is absent, parses the final JSON response body with `extractCreditsUsed()` (top-level `creditsUsed`/`credits_used`, `usage.credits`/`usage.creditsUsed`, or `data.creditsUsed`/`data.credits_used`). Failed requests log both fields as `null`. Health and manual probes update provider state and events through `ProviderStore.recordProbe()` and are not written to `proxy_logs`, so they do not appear in logs or analytics.
 
-`detectOperation()` maps `/v1/search`, `/v2/search`, `/v1/scrape`, `/v2/crawl/:id`, `/v2/batch/scrape`, and `/search`/`/api/search` to capabilities. Unknown `/v1/*` and `/v2/*` paths become `proxy`, which only Firecrawl supports.
+`detectOperation()` maps `/v1/search`, `/v2/search`, `/search`, and `/api/search` to `search`. It still classifies `/v1/scrape`, `/v2/crawl/:id`, `/v2/map`, `/v1/extract`, `/v2/batch/scrape`, and unknown `/v1/*` and `/v2/*` paths as their historical operation values for scopes, logs, and analytics. Because every adapter supports `search` only by default, those requests return `501` before any upstream call. When `beta.firecrawlPassthrough` is on, Firecrawl `supports()` accepts `scrape`, `crawl`, `map`, `extract`, `batch_scrape`, and `proxy` at runtime and `execute()` restores the legacy passthrough; other adapters still return unsupported.
 
 ### Candidate ordering
 
-`orderCandidates(providers, operation)` returns:
+`orderCandidates(providers, operation, settings?)` returns:
 
 | Bucket | Rule | Order |
 |---|---|---|
@@ -101,7 +101,7 @@ Only successful routed requests carry usage metadata. `RouterService.finalize()`
 | `lastResort` | `enabled`, adapter supports operation, health is `unhealthy` | priority desc, then name |
 | `supporting` | both buckets combined | priority desc |
 
-Manually disabled providers (`enabled = false`) never enter either bucket. `priority` is higher-wins: `100` is tried before `10`.
+Manually disabled providers (`enabled = false`) never enter either bucket. `priority` is higher-wins: `100` is tried before `10`. The current `Settings` are forwarded to `adapter.supports(provider, operation, settings)`; direct calls without settings default to beta off. Firecrawl ignores stored `provider.capabilities` and checks `beta.firecrawlPassthrough` at runtime, so stale capability rows cannot block or enable non-search passthrough.
 
 ### Failure classification
 
@@ -155,7 +155,7 @@ disabled --operator enable--> enabled, health = unknown
 | `proxy_logs` | One row per routed request, including `attempts` JSON, redacted bodies, `credits_used`, and `cost_usd` |
 | `meta` | Schema version |
 
-`proxy_logs.credits_used` and `proxy_logs.cost_usd` are nullable `REAL` columns. `migrate()` adds them to existing databases in place with `ensureColumn()` (`ALTER TABLE ... ADD COLUMN`), so upgraded deployments keep existing rows and older rows read back as `null`.
+`proxy_logs.credits_used` and `proxy_logs.cost_usd` are nullable `REAL` columns. `migrate()` adds them to existing databases in place with `ensureColumn()` (`ALTER TABLE ... ADD COLUMN`), so upgraded deployments keep existing rows and older rows read back as `null`. `migrate()` also rewrites stored `providers.capabilities` for `type = 'firecrawl'` rows to `["search"]` when different, so upgraded deployments are search-only by default without touching historical logs. The `settings` table also stores `beta.firecrawlPassthrough` (default `false`); toggling it takes effect on the next request without editing providers.
 
 Provider API keys are encrypted with AES-256-GCM using `data/master.key`. The plaintext key is only held in memory during a provider operation or probe. Losing `master.key` makes existing provider keys unreadable; the provider rows remain but requests will go out without auth.
 
@@ -172,12 +172,12 @@ Provider API keys are encrypted with AES-256-GCM using `data/master.key`. The pl
 - **Priority is higher-wins.** A provider with `priority: 100` is tried before one with `priority: 50`. The UI labels this as “higher wins”.
 - **Manual disable is sticky.** `enabled = false` excludes a provider from primary and last-resort phases; probes do not touch disabled providers. Use enable to bring it back as `unknown`.
 - **A successful last-resort request can recover a provider.** `recordSuccess()` is called on any successful request, including last-resort attempts, so the provider becomes healthy and rejoins the primary lane.
-- **Firecrawl v1 and v2 search are different shapes.** `/v1/search` returns `data: []`; `/v2/search` returns `data.web[]`. Non-Firecrawl providers are normalized into the version of the incoming path and sorted best-first by provider score or position before the request limit is applied; `position` is assigned from that sorted order. `/api/search` always uses the v2 shape.
-- **Firecrawl passthrough preserves the upstream response.** `/v1/*` and `/v2/*` Firecrawl requests are not re-serialized or reordered; the router only adds headers and logs the body.
+- **Firecrawl v1 and v2 search are different shapes.** `/v1/search` returns `data: []`; `/v2/search` returns `data.web[]`. Non-Firecrawl providers are normalized into the version of the incoming path and sorted best-first by provider score or position before the request limit is applied; `position` is assigned from that sorted order. `/api/search` always uses the v2 shape. Firecrawl search responses keep their native upstream shape and order.
+- **Every provider is search only by default.** Firecrawl supports `/v1/search`, `/v2/search`, `/api/search`, and `/search`. Scrape, crawl, map, extract, batch scrape, and unknown proxy paths return `501` before any upstream call, even when a provider row still has stale stored capabilities. Firecrawl's opt-in `beta.firecrawlPassthrough` setting restores legacy scrape, crawl, map, extract, batch scrape, and proxy passthrough at runtime; stored capabilities stay `["search"]`. Firecrawl `/api/search` and `/search` requests bridge to upstream `/v2/search`.
 - **Client 4xx errors do not disable providers.** A `400`/`422` stops the chain and is returned to the caller. `404`/`405` are still failover candidates because they often indicate a wrong base URL.
 - **Timeouts are two-layered.** `routing.requestTimeoutMs` is per attempt; `routing.totalTimeoutMs` is the budget for all attempts. Each adapter receives `min(requestTimeoutMs, remaining total budget)`.
 - **Probes are provider-specific and may cost money.** Firecrawl uses the free readiness endpoint, plus credit usage when a key is configured; a zero or negative credit balance is a `quota` probe failure, so credit-exhausted providers do not auto-recover before their balance returns. Healthy Firecrawl providers with a key in `auto`/`credit` mode, OpenCode providers using the free `usage` probe, and SerpApi providers using the default free `account` probe are still probed each interval so the displayed credit or billing snapshot stays current. DeepSeek probes issue a one-result search. OpenCode `search` probes issue a one-result search; the default `usage` probe is free while the provider is healthy or unknown, and an unhealthy OpenCode provider is probed through the paid search path so a passing usage check cannot re-enable a provider whose search endpoint returns `402`. SerpApi `account` probes are free; `search` probes issue a one-result search and can consume one plan search. Exa `team` probes call the team info endpoint for free and fall back to a one-result `lite` search when it returns `403` or `404`; `search` probes always consume one search. Tavily `usage` probes call the free `/usage` endpoint, refresh the credit snapshot, and are limited to 10 requests per 10 minutes; healthy Tavily providers are not probed between normal intervals. `search` probes issue a one-result search and consume 1 credit. Generic probes use the configured probe request or a one-result search.
-- **Health state is not scoped to a capability.** A provider that supports search only is never asked to scrape; capability filtering happens before health is consulted.
+- **Health state is not scoped to a capability.** A provider that supports search only is never sent a non-search operation; capability filtering, including the Firecrawl beta gate, happens before health is consulted.
 - **Settings patches validate every key.** Unknown keys, out-of-range numbers, and wrong types return `400` with an `issues` array. There is no silent partial apply.
 - **Analytics follows log retention.** Log cleanup deletes `proxy_logs` rows older than `logging.retentionDays` at startup and hourly, so `/api/analytics` can only aggregate surviving rows. Older ranges return zeros or partial totals; there is no separate analytics store.
 - **Deleting a key or user does not delete request logs.** `proxy_logs` has no foreign key to `api_keys` or `users`; log and analytics queries `LEFT JOIN` the metadata, so requests and totals remain with `null` names. A `user_id` analytics filter will not match orphaned rows whose key row is gone.
@@ -185,7 +185,7 @@ Provider API keys are encrypted with AES-256-GCM using `data/master.key`. The pl
 - **`master.key` is the recovery boundary.** Back up the entire data directory. Copying `router.db` without `master.key` does not preserve usable provider credentials.
 - **`dist/` must be built before serving.** `createApp()` serves `/` from `dist/index.html` and assets from `dist/assets`; a missing build returns a “Build missing” page, not a crash.
 - **Static asset names are sanitized with `basename()`.** Do not replace this with raw path concatenation.
-- **Login rate limiting is not implemented.** The rate limiter applies to proxied requests, not `/api/auth/login`. Put a reverse proxy in front of a public deployment if login brute force is a concern.
+- **Login rate limiting is not implemented.** The rate limiter applies to routed requests, not `/api/auth/login`. Put a reverse proxy in front of a public deployment if login brute force is a concern.
 
 ## Related docs
 

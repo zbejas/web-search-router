@@ -77,7 +77,7 @@ export function SettingsPage() {
     return () => window.removeEventListener("beforeunload", handler);
   }, [dirty]);
 
-  const update = (group: "logging" | "rateLimit", key: string, value: number | boolean) => {
+  const update = (group: "logging" | "rateLimit" | "beta", key: string, value: number | boolean) => {
     setSettings((current) => {
       if (!current) return current;
       return { ...current, [group]: { ...current[group], [key]: value } };
@@ -93,6 +93,7 @@ export function SettingsPage() {
         logging: settings.logging,
         rateLimit: settings.rateLimit,
         auth: { sessionDays: settings.auth.sessionDays },
+        beta: settings.beta,
       });
       setSettings(next);
       setDirty(false);
@@ -353,6 +354,41 @@ export function SettingsPage() {
         </Panel>
       </div>
 
+      <Panel
+        eyebrow="Beta"
+        title="Legacy Firecrawl passthrough"
+        action={
+          <div className="flex items-center gap-2">
+            <Badge tone="warn">beta</Badge>
+            <Badge tone={settings.beta.firecrawlPassthrough ? "warn" : "dim"} dot>
+              {settings.beta.firecrawlPassthrough ? "on" : "off (default)"}
+            </Badge>
+          </div>
+        }
+      >
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <p className="text-xs font-semibold text-ink">
+              Restore Firecrawl scrape, crawl, map, extract, batch scrape, and proxy passthrough
+            </p>
+            <p className="mt-1 max-w-md text-[10px] leading-relaxed text-dim">
+              Off by default. When on, Firecrawl providers use their legacy passthrough for non-search
+              paths. Turning it off blocks those paths again immediately; search behavior is unchanged.
+            </p>
+          </div>
+          <Toggle
+            checked={settings.beta.firecrawlPassthrough}
+            onChange={(value) => update("beta", "firecrawlPassthrough", value)}
+            label="Legacy Firecrawl passthrough"
+            disabled={!isAdmin}
+          />
+        </div>
+        <p className="mt-4 border-t border-line pt-3 text-[10px] leading-relaxed text-warn">
+          Saved with the rest of Settings. Stored provider capabilities stay search-only; this switch
+          applies at routing time.
+        </p>
+      </Panel>
+
       <Dialog
         open={authDialog}
         onClose={() => setAuthDialog(false)}
@@ -403,7 +439,7 @@ export function SettingsPage() {
         open={resetDialog}
         onClose={() => setResetDialog(false)}
         title="Reset all settings?"
-        description="Routing, logging, auth, and rate-limit policy return to defaults. Providers, keys, users, and logs are untouched."
+        description="Routing, logging, auth, rate-limit, and beta policy return to defaults. Providers, keys, users, and logs are untouched."
         footer={<><Button variant="ghost" onClick={() => setResetDialog(false)}>Cancel</Button><Button variant="danger" loading={busy} onClick={resetSettings}>Reset settings</Button></>}
       >
         <p className="text-xs leading-relaxed text-muted">

@@ -552,6 +552,42 @@ export function startMockUpstream(port = 0): MockUpstream {
         return Response.json({ success: true, data: { markdown: "# mock" } });
       }
 
+      if (
+        url.pathname === "/v1/crawl" ||
+        url.pathname === "/v2/crawl" ||
+        url.pathname.startsWith("/v2/crawl/")
+      ) {
+        if (state.mode !== "ok") return failureResponse(state.mode);
+        return Response.json({ success: true, id: "mock-crawl", data: { crawl: "mock" } });
+      }
+
+      if (url.pathname === "/v1/map" || url.pathname === "/v2/map") {
+        if (state.mode !== "ok") return failureResponse(state.mode);
+        return Response.json({ success: true, links: ["https://example.com/map"] });
+      }
+
+      if (url.pathname === "/v1/extract" || url.pathname === "/v2/extract") {
+        if (state.mode !== "ok") return failureResponse(state.mode);
+        return Response.json({ success: true, data: { extract: "mock" } });
+      }
+
+      if (url.pathname === "/v1/batch/scrape" || url.pathname === "/v2/batch/scrape") {
+        if (state.mode !== "ok") return failureResponse(state.mode);
+        return Response.json({
+          success: true,
+          status: "completed",
+          data: [{ markdown: "# batch mock" }],
+        });
+      }
+
+      if (url.pathname === "/v1/team/credit-usage") {
+        if (state.mode !== "ok") return failureResponse(state.mode);
+        return Response.json({
+          success: true,
+          data: { remainingCredits: state.creditsRemaining, path: url.pathname },
+        });
+      }
+
       if (url.pathname === "/v1/tools/search") {
         if (state.mode !== "ok") return failureResponse(state.mode);
         return Response.json({ results: state.deepseekResults });

@@ -10,7 +10,7 @@ The migration is stateful and one-way in normal operation. Back up the entire da
 
 | File | Purpose |
 |---|---|
-| `src/db.ts` | `openDatabase()` copies `proxy.db` → `router.db`; schema creation and in-place column migrations. |
+| `src/db.ts` | `openDatabase()` copies `proxy.db` → `router.db`; schema creation, in-place column migrations, and Firecrawl capability normalization. |
 | `src/migration.ts` | `migrateLegacyProviders()` imports `endpoints.json`; `migrateLegacySettings()` maps `settings.json`. |
 | `src/crypto.ts` | Creates/reads `master.key`; encrypts imported provider keys. |
 | `src/providers/store.ts` | New provider model and status mapping. |
@@ -41,12 +41,13 @@ createRuntime()
 - Existing `users`, `sessions`, `api_keys`, and `proxy_logs` rows are preserved.
 - Providers with type `opencode` are preserved now that the adapter is supported again. Databases upgraded while the adapter was absent may have already lost those rows; they cannot be recovered.
 - Migrations add `api_keys.scopes` (default `["*"]`), `providers.billing` (JSON monetary snapshot), and `proxy_logs` columns (`provider_id`, `provider_type`, `operation`, `attempts`, `request_id`, `query`, `error_kind`, `client_ip`).
+- Stored `providers.capabilities` for `type = 'firecrawl'` rows are rewritten to `["search"]` on open when they differ. The update is idempotent and preserves historical `proxy_logs` operation values. If an upgraded deployment still needs legacy Firecrawl non-search passthrough, enable the off-by-default `beta.firecrawlPassthrough` setting; no provider edits or re-import are required.
 - `proxy_logs.provider_id` is backfilled from `endpoint_id`; the old column remains for compatibility.
 - Old logs use `YYYY-MM-DD HH:MM:SS` timestamps; new logs use the same SQLite format.
 
 ### `endpoints.json`
 
-Imported only when the `providers` table is empty. Each old endpoint becomes a Firecrawl provider:
+Imported only when the `providers` table is empty. Each old endpoint becomes a Firecrawl provider with capabilities `["search"]`:
 
 | Old field/status | New value |
 |---|---|
@@ -124,6 +125,7 @@ The volume name depends on the Compose project name. Run `docker volume ls` if i
 - **Quarantined endpoints come back as enabled/unhealthy.** The old permanent-quarantine model is gone. A quarantined provider is probed and can recover automatically. If you want it off, disable it manually after migration.
 - **Old retry/backoff settings do not carry over.** `RETRY_AFTER_SECONDS`, `MAX_PROBE_FAILURES`, `MAX_PROBE_BACKOFF_SECONDS`, and `QUARANTINE_RETRY_SECONDS` are not part of the new schema.
 - **OpenCode providers are supported again.** Startup no longer deletes them. If a database was upgraded while the adapter was absent, those rows are gone and must be re-added.
+- **Firecrawl capability rows are normalized to `["search"]` on open.** Existing databases and imported endpoints lose scrape, crawl, map, extract, batch scrape, and proxy routing by default; those paths return `501` unless the operator enables the beta Firecrawl passthrough setting. Historical logs and analytics still show their original operation values.
 - **Old `fr_` keys still work but new keys are `wsr_`.** Rotate keys at your own pace; revoking an old key immediately stops it.
 - **Old `fc_session` cookies are accepted but not refreshed.** New logins set `wsr_session`; clear old cookies if you see session confusion.
 - **The old `.env` is not read.** Copying `.env` into the new deployment does nothing.

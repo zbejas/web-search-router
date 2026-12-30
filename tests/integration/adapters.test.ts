@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { createTestContext, json, request, type TestContext } from "../helpers/runtime";
 import { startMockUpstream } from "../helpers/upstream";
-import type { Provider } from "../../src/types";
+import type { Provider, Settings } from "../../src/types";
+import { firecrawlAdapter } from "../../src/providers/firecrawl";
 import { genericAdapter } from "../../src/providers/generic";
 import { tavilyAdapter } from "../../src/providers/tavily";
 
@@ -457,6 +458,343 @@ describe("provider adapters", () => {
       expect(mockRequest.headers.authorization).toBe("Bearer tvly-test");
       const body = JSON.parse(mockRequest.body!) as Record<string, unknown>;
       expect(body.max_results).toBe(4);
+    } finally {
+      upstream.close();
+      ctx.close();
+    }
+  });
+
+  test("Firecrawl search paths keep native envelopes and bridge to /v2/search", async () => {
+    const ctx = await createTestContext();
+    const upstream = startMockUpstream();
+    try {
+      await addProvider(ctx, {
+        id: "firecrawl",
+        type: "firecrawl",
+        baseUrl: upstream.url,
+        priority: 100,
+      });
+
+      const v1 = await postSearch(ctx, "/v1/search");
+      expect(v1.status).toBe(200);
+      const v1Payload = (await v1.json()) as {
+        success: boolean;
+        data: { title: string }[];
+      };
+      expect(v1Payload.success).toBe(true);
+      expect(v1Payload.data[0]?.title).toBe("Firecrawl mock");
+      expect(upstream.requests[0]?.path).toBe("/v1/search");
+
+      const v2 = await postSearch(ctx, "/v2/search");
+      expect(v2.status).toBe(200);
+      const v2Payload = (await v2.json()) as {
+        success: boolean;
+        data: { web: { title: string }[] };
+        creditsUsed: number;
+      };
+      expect(v2Payload.data.web[0]?.title).toBe("Firecrawl mock");
+      expect(v2Payload.creditsUsed).toBe(2);
+      expect(upstream.requests[1]?.path).toBe("/v2/search");
+
+      const unified = await postSearch(ctx, "/api/search");
+      expect(unified.status).toBe(200);
+      const unifiedPayload = (await unified.json()) as {
+        data: { web: { title: string }[] };
+        creditsUsed: number;
+      };
+      expect(unifiedPayload.data.web[0]?.title).toBe("Firecrawl mock");
+      expect(unifiedPayload.creditsUsed).toBe(2);
+      expect(upstream.requests[2]?.path).toBe("/v2/search");
+
+      const short = await postSearch(ctx, "/search");
+      expect(short.status).toBe(200);
+      expect(upstream.requests[3]?.path).toBe("/v2/search");
+    } finally {
+      upstream.close();
+      ctx.close();
+    }
+  });
+
+  test("Firecrawl rejects every non-search operation with 501 and no upstream request", async () => {
+    const ctx = await createTestContext();
+    const upstream = startMockUpstream();
+    try {
+      await addProvider(ctx, {
+        id: "firecrawl",
+        type: "firecrawl",
+        baseUrl: upstream.url,
+        priority: 100,
+      });
+      ctx.runtime.db
+        .prepare("UPDATE providers SET capabilities = ? WHERE id = ?")
+        .run(
+          JSON.stringify([
+            "search",
+            "scrape",
+            "crawl",
+            "map",
+            "extract",
+            "batch_scrape",
+            "proxy",
+          ]),
+          "firecrawl",
+        );
+      expect((await ctx.runtime.providers.getPublic("firecrawl"))?.capabilities).toContain("scrape");
+
+      for (const path of [
+        "/v1/scrape",
+        "/v2/scrape",
+        "/v1/crawl",
+        "/v2/crawl",
+        "/v2/map",
+        "/v1/extract",
+        "/v2/batch/scrape",
+        "/v1/team/credit-usage",
+      ]) {
+        const response = await request(ctx.app, path, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ url: "https://example.com" }),
+        });
+        expect(response.status).toBe(501);
+        const payload = (await response.json()) as { success: boolean; error: string };
+        expect(payload.success).toBe(false);
+        expect(payload.error).toContain("No enabled provider supports");
+      }
+      expect(upstream.requests.length).toBe(0);
+    } finally {
+      upstream.close();
+      ctx.close();
+    }
+  });
+
+  test("Firecrawl adapter rejects non-search operations before fetching", async () => {
+    const ctx = await createTestContext();
+    const upstream = startMockUpstream();
+    try {
+      await addProvider(ctx, {
+        id: "firecrawl",
+        type: "firecrawl",
+        baseUrl: upstream.url,
+        priority: 100,
+      });
+      const provider = (await ctx.runtime.providers.getInternal("firecrawl"))!;
+      provider.capabilities = [
+        "search",
+        "scrape",
+        "crawl",
+        "map",
+        "extract",
+        "batch_scrape",
+        "proxy",
+      ];
+      expect(firecrawlAdapter.supports(provider, "search")).toBe(true);
+      for (const operation of [
+        "scrape",
+        "crawl",
+        "map",
+        "extract",
+        "batch_scrape",
+        "proxy",
+      ] as const) {
+        expect(firecrawlAdapter.supports(provider, operation)).toBe(false);
+        expect(
+          firecrawlAdapter.supports(provider, operation, ctx.runtime.settings.get()),
+        ).toBe(false);
+        const execution = await firecrawlAdapter.execute(
+          provider,
+          new Request("http://localhost/v1/search", { method: "POST" }),
+          null,
+          operation,
+          ctx.runtime.settings.get(),
+        );
+        expect(execution.ok).toBe(false);
+        expect(execution.response.status).toBe(501);
+        expect(execution.failureKind).toBe("unsupported");
+        expect(execution.error).toBe("Firecrawl supports search only");
+        expect(await execution.response.json()).toEqual({
+          success: false,
+          error: "Firecrawl supports search only",
+        });
+      }
+      expect(upstream.requests.length).toBe(0);
+    } finally {
+      upstream.close();
+      ctx.close();
+    }
+  });
+
+  test("Firecrawl adapter beta setting gates direct supports and execute", async () => {
+    const ctx = await createTestContext();
+    const upstream = startMockUpstream();
+    try {
+      await addProvider(ctx, {
+        id: "firecrawl",
+        type: "firecrawl",
+        baseUrl: upstream.url,
+        apiKey: "fc-beta",
+        priority: 100,
+      });
+      const record = (await ctx.runtime.providers.getInternal("firecrawl"))!;
+      const off: Settings = ctx.runtime.settings.get();
+      const on: Settings = { ...off, beta: { firecrawlPassthrough: true } };
+      const body = JSON.stringify({ url: "https://example.com" });
+      const bodyBuffer = new TextEncoder().encode(body).buffer as ArrayBuffer;
+
+      expect(firecrawlAdapter.supports(record, "scrape", off)).toBe(false);
+      expect(firecrawlAdapter.supports(record, "scrape", on)).toBe(true);
+      expect(firecrawlAdapter.supports(record, "search", off)).toBe(true);
+      expect(firecrawlAdapter.supports(record, "search", on)).toBe(true);
+
+      const blocked = await firecrawlAdapter.execute(
+        record,
+        new Request("http://localhost/v2/scrape", { method: "POST", body }),
+        bodyBuffer,
+        "scrape",
+        off,
+      );
+      expect(blocked.ok).toBe(false);
+      expect(blocked.response.status).toBe(501);
+      expect(blocked.failureKind).toBe("unsupported");
+      expect(blocked.error).toBe("Firecrawl supports search only");
+      expect(upstream.requests.length).toBe(0);
+
+      const allowed = await firecrawlAdapter.execute(
+        record,
+        new Request("http://localhost/v2/scrape", { method: "POST", body }),
+        bodyBuffer,
+        "scrape",
+        on,
+      );
+      expect(allowed.ok).toBe(true);
+      expect(allowed.response.status).toBe(200);
+      expect(await allowed.response.json()).toEqual({
+        success: true,
+        data: { markdown: "# mock" },
+      });
+      expect(upstream.requests[0]?.path).toBe("/v2/scrape");
+      expect(upstream.requests[0]?.body).toBe(body);
+      expect(upstream.requests[0]?.headers.authorization).toBe("Bearer fc-beta");
+    } finally {
+      upstream.close();
+      ctx.close();
+    }
+  });
+
+  test("Firecrawl beta passthrough restores legacy non-search paths and turns off immediately", async () => {
+    const ctx = await createTestContext();
+    const upstream = startMockUpstream();
+    try {
+      await addProvider(ctx, {
+        id: "firecrawl",
+        type: "firecrawl",
+        baseUrl: upstream.url,
+        apiKey: "fc-beta",
+        priority: 100,
+      });
+      const post = (path: string, payload: Record<string, unknown> = { url: "https://example.com" }) =>
+        request(ctx.app, path, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+
+      const blocked = await post("/v2/scrape");
+      expect(blocked.status).toBe(501);
+      expect(((await blocked.json()) as { error: string }).error).toContain("supports");
+      expect(upstream.requests.length).toBe(0);
+
+      const enabled = await request(ctx.app, "/api/settings", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ beta: { firecrawlPassthrough: true } }),
+      });
+      expect(enabled.status).toBe(200);
+      expect(((await enabled.json()) as Settings).beta.firecrawlPassthrough).toBe(true);
+      expect((await ctx.runtime.providers.getPublic("firecrawl"))?.capabilities).toEqual(["search"]);
+
+      const scrape = await post("/v2/scrape");
+      expect(scrape.status).toBe(200);
+      expect(scrape.headers.get("x-router-provider")).toBe("firecrawl");
+      expect(await scrape.json()).toEqual({ success: true, data: { markdown: "# mock" } });
+
+      const cases: { path: string; expected: unknown }[] = [
+        {
+          path: "/v2/crawl",
+          expected: { success: true, id: "mock-crawl", data: { crawl: "mock" } },
+        },
+        {
+          path: "/v2/map",
+          expected: { success: true, links: ["https://example.com/map"] },
+        },
+        {
+          path: "/v1/extract",
+          expected: { success: true, data: { extract: "mock" } },
+        },
+        {
+          path: "/v2/batch/scrape",
+          expected: {
+            success: true,
+            status: "completed",
+            data: [{ markdown: "# batch mock" }],
+          },
+        },
+        {
+          path: "/v1/team/credit-usage?source=beta",
+          expected: {
+            success: true,
+            data: { remainingCredits: 1_000, path: "/v1/team/credit-usage" },
+          },
+        },
+      ];
+      for (const entry of cases) {
+        const response = await post(entry.path, {
+          url: "https://example.com",
+          marker: entry.path,
+        });
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual(entry.expected);
+      }
+
+      expect(upstream.requests.map((entry) => entry.path)).toEqual([
+        "/v2/scrape",
+        "/v2/crawl",
+        "/v2/map",
+        "/v1/extract",
+        "/v2/batch/scrape",
+        "/v1/team/credit-usage?source=beta",
+      ]);
+      expect(upstream.requests[0]?.headers.authorization).toBe("Bearer fc-beta");
+      expect(JSON.parse(upstream.requests[0]!.body!)).toEqual({ url: "https://example.com" });
+      expect(JSON.parse(upstream.requests[1]!.body!)).toEqual({
+        url: "https://example.com",
+        marker: "/v2/crawl",
+      });
+
+      const disabled = await request(ctx.app, "/api/settings", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ beta: { firecrawlPassthrough: false } }),
+      });
+      expect(disabled.status).toBe(200);
+      expect(((await disabled.json()) as Settings).beta.firecrawlPassthrough).toBe(false);
+      expect((await post("/v2/scrape")).status).toBe(501);
+      expect(upstream.requests.length).toBe(6);
+
+      const reenabled = await request(ctx.app, "/api/settings", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ beta: { firecrawlPassthrough: true } }),
+      });
+      expect(reenabled.status).toBe(200);
+      expect((await post("/v2/scrape")).status).toBe(200);
+      expect(upstream.requests.length).toBe(7);
+
+      const reset = await request(ctx.app, "/api/settings/reset", { method: "POST" });
+      expect(reset.status).toBe(200);
+      expect(((await reset.json()) as Settings).beta.firecrawlPassthrough).toBe(false);
+      expect((await post("/v2/scrape")).status).toBe(501);
+      expect(upstream.requests.length).toBe(7);
     } finally {
       upstream.close();
       ctx.close();

@@ -2,7 +2,7 @@
 
 ## Overview
 
-A provider is one upstream that can serve some or all of the router's capabilities. Each provider has a `type` that selects an adapter, a base URL, optional encrypted API key, priority, enabled flag, health state, and adapter-specific JSON config. The router filters providers by capability before ordering them, so a search-only provider is never sent a scrape request.
+A provider is one upstream that can serve search requests. Each provider has a `type` that selects an adapter, a base URL, optional encrypted API key, priority, enabled flag, health state, and adapter-specific JSON config. Every adapter supports `search` by default. Firecrawl adds opt-in beta passthrough for legacy non-search operations when `beta.firecrawlPassthrough` is on. The router filters providers by capability before ordering them, and non-search operations return `501` before any upstream call unless the Firecrawl beta passthrough is enabled.
 
 The adapter registry is the only place that knows about provider-specific HTTP shapes. Adding a provider type means implementing one `ProviderAdapter` and registering it; routing, health, UI metadata, and secret handling stay unchanged.
 
@@ -12,8 +12,8 @@ The adapter registry is the only place that knows about provider-specific HTTP s
 |---|---|
 | `src/providers/types.ts` | `ProviderAdapter`, `AdapterMetadata`, `AdapterExecution`, `AdapterPreset` contracts. |
 | `src/providers/registry.ts` | Maps `ProviderType` to adapter instances and exposes metadata to the UI. |
-| `src/providers/shared.ts` | Shared search-body parsing, stable result sorting, status classification, timed fetch, error hints. |
-| `src/providers/firecrawl.ts` | Firecrawl passthrough, `/api/search` bridge, readiness/credit probes. |
+| `src/providers/shared.ts` | Shared search-body parsing, stable result sorting, status classification, timed fetch, error hints, Firecrawl capability lists. |
+| `src/providers/firecrawl.ts` | Firecrawl search adapter with opt-in beta passthrough, `/api/search` bridge, readiness/credit probes. |
 | `src/providers/deepseek.ts` | DeepSeek `/v1/tools/search` adapter. |
 | `src/providers/opencode.ts` | OpenCode Console `/console/api/websearch` adapter. |
 | `src/providers/serapi.ts` | SerpApi `/search.json` and free `/account` probe adapter. |
@@ -61,7 +61,7 @@ Create/update payloads accept `id`, `name`, `type`, `baseUrl`, `apiKey`, `priori
 
 | Type | Capabilities | Routing behavior |
 |---|---|---|
-| `firecrawl` | `search`, `scrape`, `crawl`, `map`, `extract`, `batch_scrape`, `proxy` | `/v1/*` and `/v2/*` passthrough; `/api/search` bridged to `/v2/search`. |
+| `firecrawl` | `search` | `/v1/search` and `/v2/search` use Firecrawl's native search endpoints; `/api/search` and `/search` bridge to `/v2/search`. The beta setting `beta.firecrawlPassthrough` gates runtime passthrough for scrape, crawl, map, extract, batch scrape, and proxy without changing stored capabilities. |
 | `deepseek` | `search` | Same search paths. |
 | `opencode` | `search` | Same search paths. |
 | `serapi` | `search` | Same search paths. |
@@ -69,7 +69,7 @@ Create/update payloads accept `id`, `name`, `type`, `baseUrl`, `apiKey`, `priori
 | `tavily` | `search` | Same search paths. |
 | `generic` | `search` | Same search paths. |
 
-`proxy` covers unrecognized `/v1/*` or `/v2/*` paths such as `/v1/team/credit-usage`. Only Firecrawl supports it. A request for an operation no enabled provider supports returns `501` with a message naming the operation.
+Every provider adapter supports `search` only by default. Paths for other operations (`scrape`, `crawl`, `map`, `extract`, `batch_scrape`, `proxy`) are still classified for scopes, logs, and historical analytics, but return `501` with a message naming the operation because no provider supports them. The exception is Firecrawl when `beta.firecrawlPassthrough` is enabled: its runtime `supports()` accepts the non-search operations in `FIRECRAWL_BETA_CAPABILITIES`, and `execute()` restores legacy `/v1/*` and `/v2/*` passthrough. Stored Firecrawl capabilities stay `["search"]` and are normalized on database open and legacy import; the beta switch is runtime routing only.
 
 ### Result ordering
 
@@ -78,10 +78,10 @@ Non-Firecrawl adapters enforce provider-side best-first ordering during normaliz
 - Scored providers sort by score descending, where higher is better: DeepSeek `rerank_score`, Exa `score`, Tavily `score`, and the generic adapter's configured `score` field.
 - SerpApi has no score and sorts by upstream `organic_results[].position` ascending, where `1` is best.
 - OpenCode has no score or position metric and preserves upstream order.
-- Firecrawl v1/v2 passthrough is not normalized, reordered, or renumbered.
+- Firecrawl search responses are not normalized, reordered, or renumbered.
 - Items missing the metric come after items that have one and preserve their original relative order. Ties also preserve original relative order.
 - `sortByMetric()` in `src/providers/shared.ts` returns a new sorted array and breaks ties by original index.
-- `buildFirecrawlSearchResponse()` assigns `position` after adapters return ordered results, so normalized responses are numbered `1..n` in the enforced order.
+- `buildFirecrawlSearchResponse()` assigns `position` after adapters return ordered results, so normalized non-Firecrawl responses are numbered `1..n` in the enforced order.
 
 ### Firecrawl
 
@@ -99,8 +99,8 @@ Non-Firecrawl adapters enforce provider-side best-first ordering during normaliz
 - Firecrawl providers with an API key in `auto`/`credit` mode are probed on the normal health interval even while healthy, so their credit snapshot stays current without enabling `routing.probeHealthy` for every provider type.
 - Auth is `Authorization: Bearer <key>` when a key is set. Omit the key for self-hosted instances with `USE_DB_AUTHENTICATION=false` and for Firecrawl keyless endpoints.
 - Base URL: `https://api.firecrawl.dev` for Cloud, `http://localhost:3002` for the official self-host quickstart. Do not include `/v1` or `/v2`.
-- Passthrough preserves the upstream status, body, content type, and result order. v1 and v2 shapes are not translated or reordered.
-- Successful routed responses are logged with credits extracted from the JSON body when present, such as `creditsUsed` on `/v2/search`; `costUsd` remains `null`. Probes are not request-logged.
+- Firecrawl supports `search` by default. `/v1/search` and `/v2/search` forward to the matching upstream path and preserve the upstream status, body, content type, and result order. `/api/search` and `/search` send a POST to upstream `/v2/search` with the parsed query and limit. Other operations return `501` before any upstream request. When the `beta.firecrawlPassthrough` setting is on, non-search operations pass through to the matching `/v1/*` or `/v2/*` path with the original method, headers, query, and body, preserving the upstream status and body. Turning the setting off blocks them again immediately. Stored capabilities remain `["search"]` regardless of the setting.
+- Successful routed searches are logged with credits extracted from the JSON body when present, such as `creditsUsed` on `/v2/search`; `costUsd` remains `null`. Probes are not request-logged.
 
 ### DeepSeek
 
@@ -360,7 +360,7 @@ The adapter contract:
 ```ts
 interface ProviderAdapter {
   metadata: AdapterMetadata;
-  supports(provider: ProviderRecord, operation: Operation): boolean;
+  supports(provider: ProviderRecord, operation: Operation, settings?: Settings): boolean;
   validate(input: ProviderInput): string[];
   execute(
     provider: ProviderRecord,
@@ -373,12 +373,13 @@ interface ProviderAdapter {
 }
 ```
 
-- `execute()` may return a raw upstream `Response` (Firecrawl passthrough) or a normalized `searchResponse` for the router to serialize into v1/v2.
+- `supports()` receives the current `Settings` as an optional third argument when called from routing. Existing two-argument adapters remain valid; Firecrawl uses the settings to gate non-search operations on `beta.firecrawlPassthrough` and ignores stale stored capabilities.
+- `execute()` returns a raw upstream `Response` (Firecrawl search and beta passthrough) or a normalized `searchResponse` for the router to serialize into v1/v2. Non-search operations return a `501` unsupported failure before any fetch unless the Firecrawl beta passthrough is enabled.
 - Normalize and order search results best-first before slicing to the request limit. Use `sortByMetric()` from `src/providers/shared.ts` for stable metric ordering; the serializer assigns `position` from the final order.
 - `AdapterExecution.creditsUsed` and `AdapterExecution.costUsd` carry optional usage metadata for a successful routed request. The router records them on the `proxy_logs` row; if `creditsUsed` is absent it falls back to extracting a non-negative count from the final JSON response body (`creditsUsed`, `credits_used`, `usage.credits`, `usage.creditsUsed`, `data.creditsUsed`, `data.credits_used`).
 - DeepSeek and OpenCode set `costUsd` on successful routed searches (`0.00075` and `0.01` USD) and do not report provider credits; the normalized v2 envelope emits `creditsUsed: 0`, which the router's body fallback logs for v2 and `/api/search` requests. Exa sets `costUsd` from response `costDollars.total` when present and does not set `creditsUsed` unless Exa returns one. Tavily sets `creditsUsed` from `usage.credits` when present and never invents `costUsd`. The generic adapter extracts `creditsUsed` from its upstream payload. Failed executions log usage as `null`.
 - `probe()` must consume its response body and return `failureKind` so the health state machine can classify auth, quota, rate-limit, server, and network failures.
-- Probes are not written to `proxy_logs`; only routed proxy/search requests are logged and included in analytics. Probe outcomes update provider health and events instead.
+- Probes are not written to `proxy_logs`; only routed requests are logged and included in analytics. Probe outcomes update provider health and events instead.
 - Never log or return the decrypted provider key.
 
 ## Gotchas & invariants
@@ -390,7 +391,7 @@ interface ProviderAdapter {
 - **Logged credits and cost come from different sources.** `creditsUsed` is extracted from provider response bodies (Firecrawl `creditsUsed`, Tavily and generic `usage.credits`, and similar keys), and SerpApi sets it to `1` per successful routed search; `costUsd` comes from `costDollars.total` for Exa when present, and fixed estimates for DeepSeek (`$0.00075`) and OpenCode (`$0.01`) per successful routed search. Tavily never sets `costUsd`. Failed requests and responses with no numeric credit field stay `null`; analytics sums treat `null` as 0. Normalized v2 search envelopes set `creditsUsed: 0` when an adapter omits it, so DeepSeek, OpenCode, and Exa v2 or `/api/search` rows log `creditsUsed: 0` while v1 rows log `null`.
 - **Generic preset mapping is path-based, not schema-based.** If a provider changes its response shape, update `resultsPath`/`fields`; no code change is needed.
 - **A generic provider with no `search` config is rejected.** Use the `custom` preset or send a complete `search` object.
-- **Capabilities are derived from the adapter, not from config.** Changing `config` does not make a search-only provider handle scrape.
+- **Capabilities are derived from the adapter, not from config.** Every adapter, including Firecrawl, declares `search` only by default. Changing `config` cannot enable non-search operations, and stale stored Firecrawl capability rows are normalized to `["search"]` on database open. Firecrawl non-search routing is gated at runtime by `beta.firecrawlPassthrough`; it ignores stale stored capability rows and defaults to off.
 - **Provider keys are encrypted, but the adapter receives plaintext.** Keep `execute()`/`probe()` free of logging; use `src/utils.ts` redaction helpers if you add diagnostics.
 - **`apiKey` is optional in validation for every type.** The adapter will send an unauthenticated request; the provider will usually return `401`, and the health state machine will auto-disable it after the configured threshold.
 - **Changing a provider's type resets capabilities to the new adapter's metadata.** The old config JSON is replaced by the form's default when the UI changes type; review it before saving.
@@ -398,6 +399,6 @@ interface ProviderAdapter {
 ## Related docs
 
 - [`architecture.md`](architecture.md) — routing and health state machine.
-- [`api.md`](api.md) — provider management endpoints and proxy auth.
+- [`api.md`](api.md): provider management endpoints and routed request auth.
 - [`testing.md`](testing.md) — mock upstream and adapter tests.
 - [`../README.md`](../README.md) — provider matrix and quick start.

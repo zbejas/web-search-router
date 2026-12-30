@@ -10,10 +10,11 @@ import type {
 import { isHttpUrl, truncate } from "../utils";
 import type { AdapterExecution, ProviderAdapter } from "./types";
 import {
+  FIRECRAWL_BETA_CAPABILITIES,
   FIRECRAWL_CAPABILITIES,
   errorMessageFromBody,
   hintForStatus,
-  providerSupports,
+  jsonResponse,
   searchRequestFromBody,
   statusFailureKind,
   timedFetch,
@@ -156,7 +157,7 @@ export const firecrawlAdapter: ProviderAdapter = {
     label: "Firecrawl",
     shortLabel: "Firecrawl",
     description:
-      "Firecrawl Cloud or a self-hosted Firecrawl instance. Supports search, scrape, crawl, map, extract, and batch scrape passthrough.",
+      "Firecrawl Cloud or a self-hosted Firecrawl instance. Supports search by default, with opt-in beta passthrough for legacy Firecrawl operations.",
     defaultBaseUrl: "https://api.firecrawl.dev",
     docsUrl: "https://docs.firecrawl.dev",
     auth: {
@@ -167,13 +168,17 @@ export const firecrawlAdapter: ProviderAdapter = {
     },
     capabilities: FIRECRAWL_CAPABILITIES,
     notes: [
-      "v1 and v2 paths are passed through unchanged, so responses keep Firecrawl's native shape.",
+      "Supports search only by default. /v1/search and /v2/search keep Firecrawl's native search shapes, and /api/search and /search bridge to /v2/search. Enable the beta Firecrawl passthrough setting to restore scrape, crawl, map, extract, batch scrape, and proxy paths.",
       "Health probes use /v0/health/readiness. When an API key is configured, the credit usage endpoint validates the key and reports an exhausted balance as a quota failure.",
     ],
   },
 
-  supports(provider: ProviderRecord, operation: Operation): boolean {
-    return providerSupports(provider, operation, FIRECRAWL_CAPABILITIES);
+  supports(_provider: ProviderRecord, operation: Operation, settings?: Settings): boolean {
+    if (operation === "search") return true;
+    return (
+      settings?.beta?.firecrawlPassthrough === true &&
+      FIRECRAWL_BETA_CAPABILITIES.includes(operation)
+    );
   },
 
   validate(input: ProviderInput): string[] {
@@ -183,6 +188,18 @@ export const firecrawlAdapter: ProviderAdapter = {
   },
 
   async execute(provider, request, body, operation, settings) {
+    const betaPassthrough =
+      settings?.beta?.firecrawlPassthrough === true &&
+      FIRECRAWL_BETA_CAPABILITIES.includes(operation);
+    if (operation !== "search" && !betaPassthrough) {
+      return {
+        ok: false,
+        response: jsonResponse({ success: false, error: "Firecrawl supports search only" }, 501),
+        failureKind: "unsupported",
+        error: "Firecrawl supports search only",
+      };
+    }
+
     const url = new URL(request.url);
     const isUnifiedSearch = url.pathname === "/api/search" || url.pathname === "/search";
 
@@ -190,7 +207,7 @@ export const firecrawlAdapter: ProviderAdapter = {
       return executeSearchApiPath(provider, request, body, settings);
     }
 
-    // Firecrawl is a transparent passthrough for /v1/* and /v2/*.
+    // Firecrawl search keeps its native v1/v2 path; beta restores the legacy passthrough for other operations.
     try {
       const response = await timedFetch(
         targetUrl(provider, request),

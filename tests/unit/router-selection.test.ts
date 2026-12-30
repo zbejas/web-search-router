@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { detectOperation, orderCandidates } from "../../src/router";
-import type { ProviderRecord } from "../../src/types";
+import { DEFAULT_SETTINGS } from "../../src/settings";
+import type { ProviderRecord, Settings } from "../../src/types";
+
+function withBeta(firecrawlPassthrough: boolean): Settings {
+  return { ...DEFAULT_SETTINGS, beta: { firecrawlPassthrough } };
+}
 
 function provider(overrides: Partial<ProviderRecord>): ProviderRecord {
   return {
@@ -74,7 +79,77 @@ describe("orderCandidates", () => {
     expect(search.supporting.map((p) => p.id)).toEqual(["ds", "fc"]);
 
     const scrape = orderCandidates([firecrawl, deepseek], "scrape");
-    expect(scrape.supporting.map((p) => p.id)).toEqual(["fc"]);
+    expect(scrape.supporting.map((p) => p.id)).toEqual([]);
+
+    const staleFirecrawl = provider({
+      id: "fc-stale",
+      type: "firecrawl",
+      priority: 50,
+      capabilities: ["search", "scrape", "crawl", "map", "extract", "batch_scrape", "proxy"],
+    });
+    expect(orderCandidates([staleFirecrawl], "scrape").supporting).toEqual([]);
+  });
+
+  test("gates Firecrawl non-search operations on the beta setting and ignores stale capabilities", () => {
+    const allCapabilities = [
+      "search",
+      "scrape",
+      "crawl",
+      "map",
+      "extract",
+      "batch_scrape",
+      "proxy",
+    ] as const;
+    const firecrawl = provider({ id: "fc", type: "firecrawl", capabilities: [] });
+    const stale = provider({
+      id: "fc-stale",
+      type: "firecrawl",
+      capabilities: [...allCapabilities],
+    });
+    const searchOnlyStale = provider({
+      id: "fc-search-only",
+      type: "firecrawl",
+      capabilities: ["search"],
+    });
+    const deepseek = provider({
+      id: "ds",
+      type: "deepseek",
+      capabilities: ["search"],
+    });
+
+    for (const operation of [
+      "scrape",
+      "crawl",
+      "map",
+      "extract",
+      "batch_scrape",
+      "proxy",
+    ] as const) {
+      expect(orderCandidates([firecrawl], operation).supporting).toEqual([]);
+      expect(orderCandidates([firecrawl], operation, withBeta(false)).supporting).toEqual([]);
+      expect(orderCandidates([stale], operation, withBeta(false)).supporting).toEqual([]);
+      expect(orderCandidates([firecrawl], operation, withBeta(true)).supporting.map((p) => p.id)).toEqual([
+        "fc",
+      ]);
+      expect(orderCandidates([stale], operation, withBeta(true)).supporting.map((p) => p.id)).toEqual([
+        "fc-stale",
+      ]);
+      expect(
+        orderCandidates([searchOnlyStale], operation, withBeta(true)).supporting.map((p) => p.id),
+      ).toEqual(["fc-search-only"]);
+      expect(
+        orderCandidates([firecrawl, deepseek], operation, withBeta(true)).supporting.map((p) => p.id),
+      ).toEqual(["fc"]);
+    }
+  });
+
+  test("always selects Firecrawl for search regardless of beta", () => {
+    const firecrawl = provider({ id: "fc", type: "firecrawl", capabilities: [] });
+    for (const settings of [undefined, withBeta(false), withBeta(true)]) {
+      expect(orderCandidates([firecrawl], "search", settings).supporting.map((p) => p.id)).toEqual([
+        "fc",
+      ]);
+    }
   });
 
   test("unknown health is eligible before unhealthy providers", () => {

@@ -49,7 +49,7 @@ export interface AdapterExecution {
 
 export interface ProviderAdapter {
   metadata: AdapterMetadata;
-  supports(provider: ProviderRecord, operation: Operation): boolean;
+  supports(provider: ProviderRecord, operation: Operation, settings?: Settings): boolean;
   validate(input: ProviderInput): string[];
   execute(
     provider: ProviderRecord,

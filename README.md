@@ -44,8 +44,10 @@ needs its own retry logic and a way to explain what happened.
 
 Web Search Router puts one stable endpoint in front of all of them:
 
-- **Priority routing.** Higher `priority` wins. Capability filtering keeps scrape
-  requests away from search-only providers.
+- **Priority routing.** Higher `priority` wins. Every provider declares `search`
+  by default, so unsupported operations return `501` without calling an upstream
+  unless the opt-in `beta.firecrawlPassthrough` setting restores legacy Firecrawl
+  passthrough.
 - **Automatic failover.** Provider-caused failures move to the next eligible
   provider. Client `4xx` errors pass through without disabling anyone.
 - **Self-healing health.** After `failureThreshold` consecutive failures a provider
@@ -55,17 +57,18 @@ Web Search Router puts one stable endpoint in front of all of them:
   always respected.
 - **Last-resort routing.** If every healthy provider fails, auto-disabled providers
   can be retried once before the router returns an error.
-- **Firecrawl-compatible surface.** `/v1/*` and `/v2/*` preserve native shapes.
-  Non-Firecrawl search results are normalized into the same v1/v2 envelopes and
-  ordered best-first by provider score or position before the request limit is
-  applied. Firecrawl passthrough is not reordered.
+- **Firecrawl-compatible search.** `/v1/search` and `/v2/search` keep native v1/v2
+  search shapes. Non-Firecrawl results are normalized into the version of the
+  incoming path and ordered best-first by provider score or position before the
+  request limit is applied. `/api/search` returns the v2 shape, and Firecrawl
+  requests on it bridge to `/v2/search`.
 - **Unified search.** `POST /api/search` returns the v2-shaped envelope regardless
   of provider.
 - **Encrypted secrets.** Provider keys are AES-GCM encrypted at rest with a local
   `master.key`; request logs redact credentials.
 - **Editable API key scopes.** Narrow or widen an active key in the dashboard without
-  reissuing it, for example remove `scrape` from a key that only needs search.
-  Changes apply on the next request.
+  reissuing it, for example keep a key scoped to `search` only. Historical scopes
+  remain valid and editable. Changes apply on the next request.
 - **One control plane.** Providers, priority, policy, auth, rate limits, retention,
   users, API keys, and usage analytics are all in the dashboard. No `.env`.
 
@@ -76,10 +79,11 @@ Web Search Router puts one stable endpoint in front of all of them:
 | **Route board** | See the primary lane, standby lane, priority, health, request count, success rate, and latency at a glance. Reorder without leaving the board. |
 | **Usage analytics** | Per-key credits and spend, request splits by operation and provider, per-user usage when auth is enabled, a calendar date range with 7D/30D/90D presets, and a stacked per-key trend chart. |
 | **Health state machine** | `unknown` → `healthy` / `unhealthy`, with configurable failure thresholds, scheduled probes, automatic recovery, and manual tests. |
-| **Firecrawl passthrough** | Search, scrape, crawl, map, extract, batch scrape, and unknown `/v1`/`/v2` paths pass through with the upstream status and body intact. |
+| **Firecrawl-compatible search** | `/v1/search`, `/v2/search`, `/api/search`, and `/search` return Firecrawl v1/v2 search envelopes. Firecrawl search requests use its native upstream search paths, and `/api/search` bridges to `/v2/search`. |
+| **Search-only surface** | Every provider supports search only by default. Scrape, crawl, map, extract, batch scrape, and unknown `/v1`/`/v2` proxy paths return `501` before any upstream call. The opt-in `beta.firecrawlPassthrough` setting restores legacy Firecrawl passthrough at runtime while stored capabilities stay `["search"]`. Historical operation values remain in logs, analytics, and key scopes. |
 | **Provider types and presets** | Firecrawl, DeepSeek, OpenCode Web Search, SerpApi, Exa, Tavily, and generic presets including Brave, SearXNG, Serper, DuckDuckGo, Google CSE, SerpAPI, SearchApi, ScrapingDog, ValueSERP, Zenserp, Kagi, You.com, NewsAPI, GNews, Hacker News, GitHub, Stack Exchange, Reddit, Crossref, Semantic Scholar, and Google Books. |
 | **Operator-first UI** | Dark and light themes, keyboard navigation, real error states, mobile layout, and a command palette. |
-| **Safe defaults** | Authentication is off on first run. Enabling it requires an admin account; proxy traffic then requires a router API key. |
+| **Safe defaults** | Authentication is off on first run. Enabling it requires an admin account; router traffic then requires a router API key. |
 
 ## Quick Start
 
@@ -148,7 +152,7 @@ curl -X POST http://localhost:8123/v2/search \
 
 | Type | Target | Capabilities |
 |---|---|---|
-| `firecrawl` | Firecrawl Cloud or self-hosted | search, scrape, crawl, map, extract, batch scrape, passthrough |
+| `firecrawl` | Firecrawl Cloud or self-hosted | search by default; optional beta passthrough for scrape, crawl, map, extract, batch_scrape, proxy |
 | `deepseek` | `https://api.deepseek.com` | search |
 | `opencode` | `https://opencode.ai` | search |
 | `serapi` | `https://serpapi.com` | search |
@@ -159,6 +163,10 @@ curl -X POST http://localhost:8123/v2/search \
 The generic adapter covers web search, news, research, and developer APIs. Presets
 are starting points: each one is editable JSON, and provider-specific limits,
 billing, and response shapes are documented in [docs/providers.md](docs/providers.md).
+
+Firecrawl is search-only by default. Enable **Settings > Legacy Firecrawl passthrough (beta)**
+or PATCH `beta.firecrawlPassthrough` to restore legacy Firecrawl non-search
+passthrough at runtime without editing providers or stored capabilities.
 
 OpenCode providers also show workspace spend from the Console usage summary; the
 credit balance appears when the key has Billing read permission. SerpApi providers
@@ -178,8 +186,8 @@ keys cannot be decrypted.
 
 ## Configuration
 
-All application configuration lives in SQLite and is edited in the web UI. The only
-CLI options are:
+All application configuration lives in SQLite and is edited in the web UI, including
+the off-by-default beta Firecrawl passthrough switch. The only CLI options are:
 
 ```text
 --port 8123          listening port
@@ -221,7 +229,7 @@ already published image, tag, or release is left alone. The workflow lives in
 | [docs/design.md](docs/design.md) | Visual system, components, responsive rules |
 | [docs/architecture.md](docs/architecture.md) | Runtime, routing engine, health state machine, persistence |
 | [docs/providers.md](docs/providers.md) | Provider types, config, probes, adding adapters |
-| [docs/api.md](docs/api.md) | Proxy, search, management API, analytics, auth, errors |
+| [docs/api.md](docs/api.md) | Search, management API, analytics, auth, errors |
 | [docs/ui.md](docs/ui.md) | Dashboard structure, analytics, key scope editing, data flow |
 | [docs/testing.md](docs/testing.md) | Test layers, isolation, live smoke tests |
 | [docs/migration.md](docs/migration.md) | Upgrading from `firecrawl_router` |

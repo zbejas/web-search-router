@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRuntime } from "../../src/app";
 import { createRuntimeConfig } from "../../src/config";
+import { openDatabase } from "../../src/db";
 
 const dirs: string[] = [];
 
@@ -61,6 +62,7 @@ describe("legacy migration", () => {
         health: "unhealthy",
         consecutiveFailures: 4,
         apiKeySet: true,
+        capabilities: ["search"],
       });
       expect(existsSync(join(dir, "endpoints.json.migrated"))).toBe(true);
       expect(existsSync(join(dir, "endpoints.json"))).toBe(false);
@@ -75,10 +77,35 @@ describe("legacy migration", () => {
 
       const internal = await runtime.providers.getInternal("legacy-firecrawl");
       expect(internal?.apiKey).toBe("fc-legacy-secret");
+      expect(internal?.capabilities).toEqual(["search"]);
       const row = runtime.db
         .prepare("SELECT api_key FROM providers WHERE id = ?")
         .get("legacy-firecrawl") as { api_key: string };
       expect(row.api_key.startsWith("v1.")).toBe(true);
+    } finally {
+      runtime.db.close();
+    }
+  });
+
+  test("normalizes existing Firecrawl capabilities on startup", async () => {
+    const dir = tempDir();
+    const config = createRuntimeConfig({ dataDir: dir, port: 0 });
+    const db = openDatabase(config);
+    db.prepare(
+      "INSERT INTO providers (id, name, type, base_url, capabilities) VALUES ('stale-firecrawl', 'Stale Firecrawl', 'firecrawl', 'https://api.firecrawl.dev', ?)",
+    ).run(JSON.stringify(["search", "scrape", "crawl", "map", "extract", "batch_scrape", "proxy"]));
+    db.close();
+
+    const runtime = await createRuntime(config);
+    try {
+      const publicProvider = await runtime.providers.getPublic("stale-firecrawl");
+      expect(publicProvider?.capabilities).toEqual(["search"]);
+      const internal = await runtime.providers.getInternal("stale-firecrawl");
+      expect(internal?.capabilities).toEqual(["search"]);
+      const row = runtime.db
+        .prepare("SELECT capabilities FROM providers WHERE id = ?")
+        .get("stale-firecrawl") as { capabilities: string };
+      expect(row.capabilities).toBe('["search"]');
     } finally {
       runtime.db.close();
     }

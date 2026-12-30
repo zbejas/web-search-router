@@ -28,4 +28,34 @@ describe("database migrations", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("normalizes legacy Firecrawl capabilities on open", () => {
+    const dir = mkdtempSync(join(tmpdir(), "wsr-db-"));
+    try {
+      const config = createRuntimeConfig({ dataDir: dir, port: 0 });
+      const first = openDatabase(config);
+      first
+        .prepare(
+          "INSERT INTO providers (id, name, type, base_url, capabilities) VALUES ('firecrawl', 'Firecrawl', 'firecrawl', 'https://api.firecrawl.dev', ?)",
+        )
+        .run(JSON.stringify(["search", "scrape", "crawl", "map", "extract", "batch_scrape", "proxy"]));
+      first.close();
+
+      const second = openDatabase(config);
+      const row = second
+        .prepare("SELECT capabilities FROM providers WHERE id = 'firecrawl'")
+        .get() as { capabilities: string } | null;
+      expect(row?.capabilities).toBe('["search"]');
+      second.close();
+
+      const third = openDatabase(config);
+      const again = third
+        .prepare("SELECT capabilities FROM providers WHERE id = 'firecrawl'")
+        .get() as { capabilities: string } | null;
+      expect(again?.capabilities).toBe('["search"]');
+      third.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

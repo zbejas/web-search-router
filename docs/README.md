@@ -31,6 +31,7 @@ Engineering documentation for the self-hosted web search routing service. The do
 | [`0001-priority-health-routing.md`](adr/0001-priority-health-routing.md) | Priority routing with auto-disable, scheduled probes, last-resort fallback |
 | [`0002-database-config-and-secrets.md`](adr/0002-database-config-and-secrets.md) | SQLite configuration, no `.env`, encrypted provider secrets |
 | [`0003-firecrawl-compatible-surface.md`](adr/0003-firecrawl-compatible-surface.md) | Preserve Firecrawl v1/v2 shapes while normalizing non-Firecrawl search |
+| [`0004-search-only-surface.md`](adr/0004-search-only-surface.md) | Search-only default with off-by-default beta Firecrawl passthrough; non-search operations return 501 by default |
 
 ## Reading paths
 

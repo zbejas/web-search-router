@@ -54,6 +54,55 @@ describe("settings and logs API", () => {
     }
   });
 
+  test("settings API toggles beta Firecrawl passthrough and resets it off", async () => {
+    const ctx = await createTestContext();
+    try {
+      const schemaResponse = await request(ctx.app, "/api/settings/schema");
+      expect(schemaResponse.status).toBe(200);
+      const schemaBody = (await schemaResponse.json()) as {
+        schema: { path: string; group: string; default: number | boolean }[];
+        defaults: Settings;
+      };
+      const field = schemaBody.schema.find((entry) => entry.path === "beta.firecrawlPassthrough");
+      expect(field).toMatchObject({
+        path: "beta.firecrawlPassthrough",
+        group: "beta",
+        default: false,
+      });
+      expect(schemaBody.defaults.beta.firecrawlPassthrough).toBe(false);
+
+      const initial = await request(ctx.app, "/api/settings");
+      expect(((await initial.json()) as Settings).beta.firecrawlPassthrough).toBe(false);
+
+      const invalid = await request(ctx.app, "/api/settings", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ beta: { firecrawlPassthrough: "yes" } }),
+      });
+      expect(invalid.status).toBe(400);
+      const invalidBody = (await invalid.json()) as { issues: string[] };
+      expect(invalidBody.issues.join("; ")).toContain("must be a boolean");
+
+      const patched = await request(ctx.app, "/api/settings", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ beta: { firecrawlPassthrough: true } }),
+      });
+      expect(patched.status).toBe(200);
+      expect(((await patched.json()) as Settings).beta.firecrawlPassthrough).toBe(true);
+      const reloaded = await request(ctx.app, "/api/settings");
+      expect(((await reloaded.json()) as Settings).beta.firecrawlPassthrough).toBe(true);
+
+      const reset = await request(ctx.app, "/api/settings/reset", { method: "POST" });
+      expect(reset.status).toBe(200);
+      expect(((await reset.json()) as Settings).beta.firecrawlPassthrough).toBe(false);
+      const afterReset = await request(ctx.app, "/api/settings");
+      expect(((await afterReset.json()) as Settings).beta.firecrawlPassthrough).toBe(false);
+    } finally {
+      ctx.close();
+    }
+  });
+
   test("records one log row per request with attempts and provider metadata", async () => {
     const ctx = await createTestContext();
     const upstream = startMockUpstream();

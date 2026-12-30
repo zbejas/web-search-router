@@ -2,7 +2,7 @@
 
 ## Overview
 
-The dashboard is a React 18 single-page app served from `dist/` by the same Elysia server that proxies search traffic. It is an operator surface: the route chain, provider health, and request history are the primary content, not marketing copy. The visual system is a graphite control room with ruled panels, monospace data labels, a single amber signal color, and a live departure-board route chain.
+The dashboard is a React 18 single-page app served from `dist/` by the same Elysia server that serves search traffic. It is an operator surface: the route chain, provider health, and request history are the primary content, not marketing copy. The visual system is a graphite control room with ruled panels, monospace data labels, a single amber signal color, and a live departure-board route chain.
 
 The UI has no separate router dependency; it uses hash navigation (`#/overview`, `#/providers`, …) and same-origin `fetch`. Authentication state is derived from `/api/auth/state`; when auth is disabled, the UI acts as the system admin.
 
@@ -34,7 +34,7 @@ The UI has no separate router dependency; it uses hash navigation (`#/overview`,
 | `src/client/pages/Routing.tsx` | Priority chain, recovery policy, last-resort toggle, time budget. |
 | `src/client/pages/Logs.tsx` | Filtered request log with key and credit/spend columns, key filter, expandable attempt chain and redacted bodies. |
 | `src/client/pages/Access.tsx` | Users tab, API keys tab with scope editing, create/edit scopes/reset/revoke flows. |
-| `src/client/pages/Settings.tsx` | Auth toggle/setup, password change, rate limit, logging, deployment info, reset. |
+| `src/client/pages/Settings.tsx` | Auth toggle/setup, password change, rate limit, logging, beta Firecrawl passthrough, deployment info, reset. |
 
 ## How it works
 
@@ -84,7 +84,7 @@ The sidebar rail spans the full page height above 980 px: the navigation block i
 The Analytics page (`#/analytics`) is a usage ledger over `proxy_logs` served by `GET /api/analytics`.
 
 - **Range:** `7D`, `30D`, `90D` presets plus native `From` and `To` date inputs. Presets end today and include the selected number of local days (`7D` starts 6 days ago). Changing either date switches the preset to `custom`. The page converts local day boundaries to UTC SQLite timestamps (`YYYY-MM-DD HH:MM:SS`) before calling the API, sends `bucket=hour` only when `from === to`, and otherwise sends `bucket=day`. Both dates are required, dates must be valid, and `from` must be on or before `to`; invalid ranges show `ErrorNotice` and block the request.
-- **Filters:** key, operation (all seven operations including `proxy`), and provider selectors combine with AND; `Clear filters` appears when any is active. Key options accumulate from `byKey` rows in loaded reports, and provider options come from `GET /api/providers`.
+- **Filters:** key, operation (all seven historical operation values including `proxy`), and provider selectors combine with AND; `Clear filters` appears when any is active. Key options accumulate from `byKey` rows in loaded reports, and provider options come from `GET /api/providers`. Historical operation values remain filterable; routing is search-only by default, with Firecrawl non-search passthrough available only through the off-by-default beta setting.
 - **Refresh and polling:** the `Refresh` button triggers a non-silent load; a 15 second interval polls silently while the tab is visible.
 - **Summary cards:** `Credits`, `Spend (USD)`, `Requests` with success/error counts, and `Top key` (highest credits, then requests; shows a dash when there is no usage).
 - **Usage trend chart:** stacked `BarChart` by key with a `Credits` / `Spend` / `Requests` metric toggle. The top seven named keys by the selected metric are drawn individually, plus `Anonymous` when present; remaining keys aggregate into `Other keys`. Legend rows show per-series totals. Zero requests shows `No usage in this window`.
@@ -96,10 +96,14 @@ The Analytics page (`#/analytics`) is a usage ledger over `proxy_logs` served by
 The Access page has `Users` and `API keys` tabs. Admins see all keys from `GET /api/keys`; non-admins see their own keys from `GET /api/keys/mine`.
 
 - Active keys expose an `Edit scopes` button that opens the scopes dialog; revoked keys do not.
-- The dialog loads the key's current scopes and uses the same scope picker as key creation (`all operations` plus `search`, `scrape`, `crawl`, `map`, `extract`, `batch_scrape`).
+- The dialog loads the key's current scopes and uses the same scope picker as key creation (`all operations` plus `search`, `scrape`, `crawl`, `map`, `extract`, `batch_scrape`). Historical scopes remain selectable for existing keys even though routing supports `search` only by default; Firecrawl non-search passthrough requires the beta setting. The picker help text states that `all operations` permits every operation scope and narrow scopes are checked before routing.
 - Saving sends `PATCH /api/keys/:id` for admins and `PATCH /api/keys/mine/:id` for non-admins, updating the key in place. The dialog states that changes apply immediately to new requests.
 - At least one scope is required: the dialog disables `Save scopes` when the selection is empty, shows `At least one scope is required.`, and the submit handler refuses an empty selection before calling the API. Selecting `all operations` sets `["*"]`; selecting a narrow scope while `all operations` is active clears the wildcard first.
 - Success shows a `Scopes updated` toast and reloads the key table; API errors render in the dialog with `ErrorNotice`.
+
+### Settings and beta controls
+
+The Settings page edits persisted policy in grouped panels: Authentication, Rate limiting, Request logging, Deployment, and the Beta panel. The Beta panel contains one switch, `Legacy Firecrawl passthrough`, bound to `settings.beta.firecrawlPassthrough`. It carries a `beta` badge and an `off (default)` state badge until enabled, and it is disabled for non-admin users. Saving sends `beta: settings.beta` with the other editable groups through `PATCH /api/settings`. Reset defaults calls `POST /api/settings/reset`, which restores `beta.firecrawlPassthrough` to `false`. Turning the switch on restores Firecrawl scrape, crawl, map, extract, batch scrape, and proxy passthrough on the next request; turning it off blocks those paths again immediately. Provider capabilities are not edited by the switch and stay `["search"]`.
 
 ### Request logs
 
@@ -166,9 +170,10 @@ The Logs page filters requests by search text, status, provider, operation, key,
 - **Usage by user is hidden when auth is disabled.** The panel renders only when `/api/auth/state` reports `enabled: true`; owner data still appears inline in the API key table.
 - **Analytics date inputs use local days converted to UTC.** `From` is local midnight and `To` is local 23:59:59, then both are converted to UTC SQLite timestamps; a single-day range sends `bucket=hour` and a multi-day range sends `bucket=day`.
 - **The Analytics key filter is report-derived.** Options accumulate from `byKey` rows returned by loaded reports, not from `/api/keys`, so a key with no matching usage in any loaded range does not appear in the dropdown.
-- **Overview chart empty state is expected on a fresh database.** Send a search or proxy request to populate it.
+- **Overview chart empty state is expected on a fresh database.** Send a search request to populate it.
 - **Credit data is a probe snapshot, not live billing.** `creditsCheckedAt` states its age. Firecrawl `readiness` mode never populates credits; use `auto`/`credit` with an API key.
 - **The probe dialog explains quota failures.** A failed probe shows the failure kind, the persisted balance, and a note that an exhausted balance disables the provider immediately instead of counting toward the failure threshold; other failures keep the threshold note.
+- **The beta Firecrawl passthrough toggle is runtime-only.** Saving it updates settings only; provider capabilities remain `["search"]`. Turning it off blocks new non-search requests immediately and reset defaults turns it off.
 - **`formatDate()` treats space-separated timestamps as UTC.** SQLite stores `YYYY-MM-DD HH:MM:SS`; the helper appends `T`/`Z` before parsing.
 - **The mobile drawer uses a fixed rail and a backdrop.** Do not set `overflow: hidden` on a parent of the rail; the dialog/topbar layering depends on the existing z-index order. Keep the closed rail `inert`; otherwise its controls remain in the tab order while off-screen.
 - **E2E selectors rely on accessible names.** Buttons use `aria-label` with provider names (`Test <name>`, `Disable <name>`), switches have labels, and page headings are level 2. Keep those names stable.

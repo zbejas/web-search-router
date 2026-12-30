@@ -19,15 +19,7 @@ interface LegacyEndpoint {
   retryAfterSeconds?: number;
 }
 
-const FIRECRAWL_CAPABILITIES: Capability[] = [
-  "search",
-  "scrape",
-  "crawl",
-  "map",
-  "extract",
-  "batch_scrape",
-  "proxy",
-];
+const FIRECRAWL_CAPABILITIES: Capability[] = ["search"];
 
 export async function migrateLegacyProviders(
   dataDir: string,

@@ -1,6 +1,8 @@
 import type { Capability, Operation, ProviderRecord } from "../types";
 
-export const FIRECRAWL_CAPABILITIES: Capability[] = [
+export const FIRECRAWL_CAPABILITIES: Capability[] = ["search"];
+
+export const FIRECRAWL_BETA_CAPABILITIES: Capability[] = [
   "search",
   "scrape",
   "crawl",

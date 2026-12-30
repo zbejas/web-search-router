@@ -51,6 +51,38 @@ function setTimestamp(ctx: TestContext, response: Response, timestamp: string): 
   expect(result.changes).toBe(1);
 }
 
+function seedHistoricalScrape(
+  ctx: TestContext,
+  input: { requestId: string; keyId: string | null; timestamp: string },
+): void {
+  ctx.runtime.logger.log({
+    requestId: input.requestId,
+    method: "POST",
+    path: "/v2/scrape",
+    query: "",
+    requestHeaders: { "content-type": "application/json" },
+    requestBody: '{"url":"https://example.com"}',
+    operation: "scrape",
+    providerId: "firecrawl",
+    providerType: "firecrawl",
+    attempts: [],
+    responseStatus: 200,
+    responseHeaders: { "content-type": "application/json" },
+    responseBody: '{"success":true,"data":{"markdown":"# mock"}}',
+    durationMs: 5,
+    error: null,
+    errorKind: null,
+    keyId: input.keyId,
+    clientIp: null,
+    creditsUsed: 0,
+    costUsd: 0,
+  });
+  const result = ctx.runtime.db
+    .prepare("UPDATE proxy_logs SET timestamp = ? WHERE request_id = ?")
+    .run(input.timestamp, input.requestId);
+  expect(result.changes).toBe(1);
+}
+
 async function setupAnalyticsFixture(): Promise<AnalyticsFixture> {
   const ctx = await createTestContext();
   const upstream = startMockUpstream();
@@ -87,13 +119,11 @@ async function setupAnalyticsFixture(): Promise<AnalyticsFixture> {
   expect(firstSearch.status).toBe(200);
   setTimestamp(ctx, firstSearch, "2026-12-01 10:15:00");
 
-  const anonymousScrape = await request(ctx.app, "/v2/scrape", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ url: "https://example.com/anon" }),
+  seedHistoricalScrape(ctx, {
+    requestId: "historical-anonymous-scrape",
+    keyId: null,
+    timestamp: "2026-12-01 11:30:00",
   });
-  expect(anonymousScrape.status).toBe(200);
-  setTimestamp(ctx, anonymousScrape, "2026-12-01 11:30:00");
 
   expect(
     (
@@ -120,16 +150,11 @@ async function setupAnalyticsFixture(): Promise<AnalyticsFixture> {
       })
     ).status,
   ).toBe(200);
-  const aliceScrape = await request(ctx.app, "/v2/scrape", {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      authorization: `Bearer ${aliceKey.key}`,
-    },
-    body: JSON.stringify({ url: "https://example.com/alice" }),
+  seedHistoricalScrape(ctx, {
+    requestId: "historical-alice-scrape",
+    keyId: aliceKey.id,
+    timestamp: "2026-12-03 20:00:00",
   });
-  expect(aliceScrape.status).toBe(200);
-  setTimestamp(ctx, aliceScrape, "2026-12-03 20:00:00");
 
   return {
     ctx,

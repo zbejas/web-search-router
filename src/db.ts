@@ -156,6 +156,9 @@ function migrate(db: Database): void {
   ensureColumn(db, "proxy_logs", "credits_used", "REAL");
   ensureColumn(db, "proxy_logs", "cost_usd", "REAL");
   db.exec("UPDATE proxy_logs SET provider_id = endpoint_id WHERE provider_id IS NULL AND endpoint_id IS NOT NULL");
+  db.exec(
+    `UPDATE providers SET capabilities = '["search"]' WHERE type = 'firecrawl' AND capabilities <> '["search"]'`,
+  );
   db.exec("CREATE INDEX IF NOT EXISTS idx_provider_id ON proxy_logs(provider_id)");
   db.exec("CREATE INDEX IF NOT EXISTS idx_proxy_key_id ON proxy_logs(key_id)");
   db.exec("CREATE INDEX IF NOT EXISTS idx_request_id ON proxy_logs(request_id)");

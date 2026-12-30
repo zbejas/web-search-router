@@ -53,6 +53,37 @@ describe("provider management API", () => {
     }
   });
 
+  test("Firecrawl providers expose and preserve search-only capabilities", async () => {
+    const ctx = await createTestContext();
+    try {
+      const created = await createProvider(ctx, {
+        id: "firecrawl-search-only",
+        type: "firecrawl",
+        baseUrl: "https://api.firecrawl.dev",
+        priority: 20,
+      });
+      expect(created.status).toBe(201);
+      const provider = await json<Provider>(created);
+      expect(provider.capabilities).toEqual(["search"]);
+
+      const updated = await request(ctx.app, "/api/providers/firecrawl-search-only", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "Firecrawl Search Only", priority: 30 }),
+      });
+      expect(updated.status).toBe(200);
+      const updatedProvider = await json<Provider>(updated);
+      expect(updatedProvider.name).toBe("Firecrawl Search Only");
+      expect(updatedProvider.capabilities).toEqual(["search"]);
+
+      const fetched = await request(ctx.app, "/api/providers/firecrawl-search-only");
+      expect(fetched.status).toBe(200);
+      expect((await json<Provider>(fetched)).capabilities).toEqual(["search"]);
+    } finally {
+      ctx.close();
+    }
+  });
+
   test("rejects invalid provider payloads and duplicate IDs", async () => {
     const ctx = await createTestContext();
     try {
@@ -289,6 +320,10 @@ describe("provider management API", () => {
           "generic",
         ]),
       );
+      const firecrawl = types.find((type) => type.type === "firecrawl") as
+        | { capabilities?: string[] }
+        | undefined;
+      expect(firecrawl?.capabilities).toEqual(["search"]);
       const generic = types.find((type) => type.type === "generic");
       expect(generic?.presets?.map((preset) => preset.id)).toEqual(
         expect.arrayContaining([

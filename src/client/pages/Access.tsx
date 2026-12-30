@@ -528,7 +528,7 @@ function ScopePicker({
           </button>
         ))}
       </div>
-      <p className="field-help mt-2">“All operations” includes Firecrawl passthrough paths. Narrow scopes are checked before routing.</p>
+      <p className="field-help mt-2">“All operations” permits every operation scope. Narrow scopes are checked before routing.</p>
     </div>
   );
 }

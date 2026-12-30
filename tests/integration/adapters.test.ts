@@ -3,6 +3,7 @@ import { createTestContext, json, request, type TestContext } from "../helpers/r
 import { startMockUpstream } from "../helpers/upstream";
 import type { Provider } from "../../src/types";
 import { genericAdapter } from "../../src/providers/generic";
+import { tavilyAdapter } from "../../src/providers/tavily";
 
 async function addProvider(ctx: TestContext, input: Record<string, unknown>): Promise<Provider> {
   const response = await request(ctx.app, "/api/providers", {
@@ -1091,6 +1092,1583 @@ describe("provider adapters", () => {
       expect(issues).toContain("Search path must start with /");
       expect(issues).toContain("Account path must start with /");
       expect(issues).toContain('Probe mode must be "account" or "search"');
+    } finally {
+      ctx.close();
+    }
+  });
+
+  test("Exa maps v1, v2, and unified search responses and records cost", async () => {
+    const ctx = await createTestContext();
+    const upstream = startMockUpstream();
+    try {
+      upstream.setExaCostTotal(0.007);
+      await addProvider(ctx, {
+        id: "exa",
+        type: "exa",
+        baseUrl: upstream.url,
+        apiKey: "exa-test-key",
+        priority: 100,
+        config: {
+          type: "neural",
+          category: "company",
+          includeDomains: ["example.com"],
+          excludeDomains: ["spam.example"],
+          contents: { text: true, highlights: true },
+        },
+      });
+
+      const v1 = await postSearch(ctx, "/v1/search", { query: "exa query", limit: 2 });
+      expect(v1.status).toBe(200);
+      const v1Payload = (await v1.json()) as {
+        success: boolean;
+        data: {
+          title: string;
+          url: string;
+          description: string;
+          markdown?: string;
+          metadata: Record<string, unknown>;
+        }[];
+      };
+      expect(v1Payload.success).toBe(true);
+      expect(v1Payload.data).toHaveLength(2);
+      expect(v1Payload.data[0]?.url).toBe("https://example.com/exa");
+      expect(v1Payload.data[0]?.title).toBe("Exa mock");
+      expect(v1Payload.data[0]?.description).toBe("Exa search summary");
+      expect(v1Payload.data[0]?.markdown).toBe("An Exa search result");
+      expect(v1Payload.data[0]?.metadata).toMatchObject({
+        author: "Exa Author",
+        id: "exa-1",
+        favicon: "https://example.com/favicon.ico",
+        image: "https://example.com/image.png",
+        publishedAt: "2026-03-01T00:00:00.000Z",
+        score: 0.91,
+      });
+      expect(v1Payload.data[1]?.title).toBe("Exa highlights");
+      expect(v1Payload.data[1]?.description).toBe("First highlight");
+      expect(v1Payload.data[1]?.markdown).toBe("Highlights content");
+
+      const v2 = await postSearch(ctx, "/v2/search", { query: "exa query", limit: 3 });
+      expect(v2.status).toBe(200);
+      const v2Payload = (await v2.json()) as {
+        success: boolean;
+        data: { web: { title: string; description: string; url: string }[] };
+        creditsUsed: number;
+      };
+      expect(v2Payload.data.web).toHaveLength(3);
+      expect(v2Payload.data.web[2]?.title).toBe("Exa content fallback");
+      expect(v2Payload.data.web[2]?.description).toBe("Fallback content");
+      expect(v2Payload.creditsUsed).toBe(0);
+      expect(JSON.stringify(v2Payload)).not.toContain("exa-test-key");
+
+      const unified = await postSearch(ctx, "/api/search", { query: "exa query", limit: 10 });
+      expect(unified.status).toBe(200);
+      const unifiedPayload = (await unified.json()) as {
+        data: { web: { title: string; url: string }[] };
+        creditsUsed: number;
+      };
+      expect(unifiedPayload.data.web.map((item) => item.title)).toEqual([
+        "Exa mock",
+        "Exa highlights",
+        "Exa content fallback",
+        "Exa fourth",
+      ]);
+      expect(unifiedPayload.data.web.some((item) => item.title === "Exa missing url")).toBe(false);
+      expect(unifiedPayload.creditsUsed).toBe(0);
+
+      const firstRequest = upstream.requests[0]!;
+      expect(firstRequest.method).toBe("POST");
+      expect(firstRequest.path).toBe("/search");
+      expect(firstRequest.headers["x-api-key"]).toBe("exa-test-key");
+      expect(firstRequest.headers["content-type"]).toContain("application/json");
+      const body = JSON.parse(firstRequest.body!) as Record<string, unknown>;
+      expect(body).toEqual({
+        query: "exa query",
+        numResults: 2,
+        type: "neural",
+        contents: { text: true, highlights: true },
+        category: "company",
+        includeDomains: ["example.com"],
+        excludeDomains: ["spam.example"],
+      });
+
+      const logs = ctx.runtime.logger.query({ limit: 10 }).rows;
+      expect(logs).toHaveLength(3);
+      expect(logs.every((row) => row.costUsd === 0.007)).toBe(true);
+      expect(logs.every((row) => row.creditsUsed !== 1)).toBe(true);
+    } finally {
+      upstream.close();
+      ctx.close();
+    }
+  });
+
+  test("Exa defaults its request body and leaves costUsd null without costDollars", async () => {
+    const ctx = await createTestContext();
+    const upstream = startMockUpstream();
+    try {
+      upstream.setExaCostTotal(null);
+      await addProvider(ctx, {
+        id: "exa",
+        type: "exa",
+        baseUrl: upstream.url,
+        apiKey: "exa-default-key",
+        priority: 100,
+      });
+
+      const response = await postSearch(ctx, "/v2/search", { query: "defaults", limit: 1 });
+      expect(response.status).toBe(200);
+      const request = upstream.requests[0]!;
+      expect(request.headers["x-api-key"]).toBe("exa-default-key");
+      const body = JSON.parse(request.body!) as Record<string, unknown>;
+      expect(body).toEqual({
+        query: "defaults",
+        numResults: 1,
+        type: "auto",
+        contents: { text: true },
+      });
+
+      const log = ctx.runtime.logger.query({ limit: 1 }).rows[0];
+      expect(log?.costUsd).toBeNull();
+    } finally {
+      upstream.close();
+      ctx.close();
+    }
+  });
+
+  test("Exa forwards safe overflow filters and ignores forbidden fields", async () => {
+    const ctx = await createTestContext();
+    const upstream = startMockUpstream();
+    try {
+      await addProvider(ctx, {
+        id: "exa",
+        type: "exa",
+        baseUrl: upstream.url,
+        apiKey: "exa-overflow-key",
+        priority: 100,
+        config: {
+          type: "auto",
+          category: "config-cat",
+          includeDomains: ["configured.example"],
+          contents: { text: true },
+        },
+      });
+
+      const response = await postSearch(ctx, "/v2/search", {
+        query: "overflow",
+        limit: 1,
+        type: "keyword",
+        category: "research",
+        includeDomains: ["override.example"],
+        excludeDomains: ["blocked.example"],
+        startPublishedDate: "2025-01-01",
+        endPublishedDate: "2025-12-31",
+        userLocation: "US",
+        moderation: true,
+        contents: { text: true, highlights: true },
+        api_key: "attacker-key",
+        apiKey: "attacker-key-2",
+        stream: true,
+        outputSchema: { type: "object" },
+        unknown_field: "ignored",
+      });
+      expect(response.status).toBe(200);
+
+      const firstRequest = upstream.requests[0]!;
+      expect(firstRequest.headers["x-api-key"]).toBe("exa-overflow-key");
+      expect(JSON.stringify(firstRequest.headers)).not.toContain("attacker-key");
+      const firstBody = JSON.parse(firstRequest.body!) as Record<string, unknown>;
+      expect(firstBody).toEqual({
+        query: "overflow",
+        numResults: 1,
+        type: "keyword",
+        contents: { text: true, highlights: true },
+        category: "research",
+        includeDomains: ["override.example"],
+        excludeDomains: ["blocked.example"],
+        startPublishedDate: "2025-01-01",
+        endPublishedDate: "2025-12-31",
+        userLocation: "US",
+        moderation: true,
+      });
+      expect(firstBody).not.toHaveProperty("api_key");
+      expect(firstBody).not.toHaveProperty("apiKey");
+      expect(firstBody).not.toHaveProperty("stream");
+      expect(firstBody).not.toHaveProperty("outputSchema");
+      expect(firstBody).not.toHaveProperty("unknown_field");
+
+      const invalid = await postSearch(ctx, "/v2/search", {
+        query: "ignored overflow",
+        limit: 1,
+        type: "",
+        category: 5,
+        includeDomains: "not-an-array",
+        excludeDomains: [1, "example.com"],
+        contents: "bad",
+        startPublishedDate: null,
+        userLocation: ["US"],
+        moderation: { value: true },
+        api_key: "attacker-key-3",
+        stream: true,
+        outputSchema: { type: "object" },
+      });
+      expect(invalid.status).toBe(200);
+      const secondBody = JSON.parse(upstream.requests[1]!.body!) as Record<string, unknown>;
+      expect(secondBody).toEqual({
+        query: "ignored overflow",
+        numResults: 1,
+        type: "auto",
+        contents: { text: true },
+        category: "config-cat",
+        includeDomains: ["configured.example"],
+      });
+      expect(secondBody).not.toHaveProperty("api_key");
+      expect(secondBody).not.toHaveProperty("stream");
+      expect(secondBody).not.toHaveProperty("outputSchema");
+    } finally {
+      upstream.close();
+      ctx.close();
+    }
+  });
+
+  test("Exa team probe is free and redacts the echoed key", async () => {
+    const ctx = await createTestContext();
+    const upstream = startMockUpstream();
+    try {
+      await addProvider(ctx, {
+        id: "exa",
+        type: "exa",
+        baseUrl: upstream.url,
+        apiKey: "exa-team-secret",
+        priority: 100,
+      });
+
+      const tested = await request(ctx.app, "/api/providers/exa/test", { method: "POST" });
+      expect(tested.status).toBe(200);
+      const result = (await tested.json()) as {
+        ok: boolean;
+        statusCode: number | null;
+        failureKind: string | null;
+        body: string | null;
+        state: {
+          health: string;
+          creditsRemaining: number | null;
+          creditsCheckedAt: string | null;
+        };
+      };
+      expect(result.ok).toBe(true);
+      expect(result.statusCode).toBe(200);
+      expect(result.failureKind).toBeNull();
+      expect(result.body).not.toBeNull();
+      expect(result.body).not.toContain("exa-team-secret");
+      expect(result.body).toContain("[redacted]");
+      expect(result.state.health).toBe("healthy");
+      expect(result.state.creditsRemaining).toBeNull();
+      expect(result.state.creditsCheckedAt).toBeNull();
+
+      expect(upstream.requests).toHaveLength(1);
+      const teamRequest = upstream.requests[0]!;
+      expect(teamRequest.method).toBe("GET");
+      expect(teamRequest.path).toBe("/websets/v0/teams/me");
+      expect(teamRequest.headers["x-api-key"]).toBe("exa-team-secret");
+      expect(upstream.requests.some((entry) => entry.path.startsWith("/search"))).toBe(false);
+    } finally {
+      upstream.close();
+      ctx.close();
+    }
+  });
+
+  test("Exa team probe classifies auth, quota, rate-limit, server, and payload failures", async () => {
+    const ctx = await createTestContext();
+    const upstream = startMockUpstream();
+    try {
+      await addProvider(ctx, {
+        id: "exa",
+        type: "exa",
+        baseUrl: upstream.url,
+        apiKey: "exa-team-error-key",
+        priority: 100,
+      });
+
+      upstream.setExaTeamMode("fail401");
+      const unauthorized = await request(ctx.app, "/api/providers/exa/test", { method: "POST" });
+      const unauthorizedResult = (await unauthorized.json()) as {
+        ok: boolean;
+        statusCode: number | null;
+        failureKind: string | null;
+        body: string | null;
+        error: string | null;
+        hint: string | null;
+      };
+      expect(unauthorizedResult.ok).toBe(false);
+      expect(unauthorizedResult.statusCode).toBe(401);
+      expect(unauthorizedResult.failureKind).toBe("auth");
+      expect(unauthorizedResult.error).toContain("Exa returned 401 (INVALID_API_KEY)");
+      expect(unauthorizedResult.error).not.toContain("exa-team-error-key");
+      expect(unauthorizedResult.body).not.toContain("exa-team-error-key");
+      expect(unauthorizedResult.hint).toContain("Authentication failed");
+
+      upstream.setExaTeamMode("fail402");
+      const quotaResult = (await (
+        await request(ctx.app, "/api/providers/exa/test", { method: "POST" })
+      ).json()) as { ok: boolean; failureKind: string | null; hint: string | null };
+      expect(quotaResult.ok).toBe(false);
+      expect(quotaResult.failureKind).toBe("quota");
+      expect(quotaResult.hint).toContain("credits");
+
+      upstream.setExaTeamMode("fail429");
+      const rateResult = (await (
+        await request(ctx.app, "/api/providers/exa/test", { method: "POST" })
+      ).json()) as { ok: boolean; failureKind: string | null };
+      expect(rateResult.ok).toBe(false);
+      expect(rateResult.failureKind).toBe("rate_limit");
+
+      upstream.setExaTeamMode("fail500");
+      const serverResult = (await (
+        await request(ctx.app, "/api/providers/exa/test", { method: "POST" })
+      ).json()) as { ok: boolean; failureKind: string | null };
+      expect(serverResult.ok).toBe(false);
+      expect(serverResult.failureKind).toBe("server");
+
+      upstream.setExaTeamMode("invalid");
+      const invalidResult = (await (
+        await request(ctx.app, "/api/providers/exa/test", { method: "POST" })
+      ).json()) as { ok: boolean; statusCode: number | null; failureKind: string | null };
+      expect(invalidResult.ok).toBe(false);
+      expect(invalidResult.statusCode).toBe(200);
+      expect(invalidResult.failureKind).toBe("invalid_response");
+
+      upstream.setExaTeamMode("unexpected");
+      const unexpectedResult = (await (
+        await request(ctx.app, "/api/providers/exa/test", { method: "POST" })
+      ).json()) as { ok: boolean; failureKind: string | null };
+      expect(unexpectedResult.ok).toBe(false);
+      expect(unexpectedResult.failureKind).toBe("invalid_response");
+    } finally {
+      upstream.close();
+      ctx.close();
+    }
+  });
+
+  test("Exa team 403 and 404 fall back to a lite search probe", async () => {
+    const ctx = await createTestContext();
+    const upstream = startMockUpstream();
+    try {
+      await addProvider(ctx, {
+        id: "exa",
+        type: "exa",
+        baseUrl: upstream.url,
+        apiKey: "exa-fallback-key",
+        priority: 100,
+      });
+
+      upstream.setExaTeamMode("fail403");
+      const forbidden = await request(ctx.app, "/api/providers/exa/test", { method: "POST" });
+      expect(forbidden.status).toBe(200);
+      const forbiddenResult = (await forbidden.json()) as {
+        ok: boolean;
+        statusCode: number | null;
+        failureKind: string | null;
+        state: { health: string };
+      };
+      expect(forbiddenResult.ok).toBe(true);
+      expect(forbiddenResult.statusCode).toBe(200);
+      expect(forbiddenResult.failureKind).toBeNull();
+      expect(forbiddenResult.state.health).toBe("healthy");
+      expect(upstream.requests[0]?.method).toBe("GET");
+      expect(upstream.requests[0]?.path).toBe("/websets/v0/teams/me");
+      const firstSearch = upstream.requests[1]!;
+      expect(firstSearch.method).toBe("POST");
+      expect(firstSearch.path).toBe("/search");
+      expect(firstSearch.headers["x-api-key"]).toBe("exa-fallback-key");
+      expect(JSON.parse(firstSearch.body!)).toEqual({
+        query: "web search router health check",
+        numResults: 1,
+        type: "lite",
+      });
+
+      upstream.setExaTeamMode("fail404");
+      const missing = await request(ctx.app, "/api/providers/exa/test", { method: "POST" });
+      const missingResult = (await missing.json()) as { ok: boolean; failureKind: string | null };
+      expect(missingResult.ok).toBe(true);
+      expect(missingResult.failureKind).toBeNull();
+      const searches = upstream.requests.filter((entry) => entry.path === "/search");
+      expect(searches).toHaveLength(2);
+
+      upstream.setExaTeamMode("fail403");
+      upstream.setExaSearchMode("fail402");
+      const failed = await request(ctx.app, "/api/providers/exa/test", { method: "POST" });
+      const failedResult = (await failed.json()) as {
+        ok: boolean;
+        statusCode: number | null;
+        failureKind: string | null;
+      };
+      expect(failedResult.ok).toBe(false);
+      expect(failedResult.statusCode).toBe(402);
+      expect(failedResult.failureKind).toBe("quota");
+    } finally {
+      upstream.close();
+      ctx.close();
+    }
+  });
+
+  test("Exa search probe mode always uses a lite search and validates results", async () => {
+    const ctx = await createTestContext();
+    const upstream = startMockUpstream();
+    try {
+      await addProvider(ctx, {
+        id: "exa",
+        type: "exa",
+        baseUrl: upstream.url,
+        apiKey: "exa-search-probe-key",
+        priority: 100,
+        config: { probeMode: "search" },
+      });
+
+      const tested = await request(ctx.app, "/api/providers/exa/test", { method: "POST" });
+      expect(tested.status).toBe(200);
+      const result = (await tested.json()) as {
+        ok: boolean;
+        statusCode: number | null;
+        failureKind: string | null;
+        body: string | null;
+        state: { health: string };
+      };
+      expect(result.ok).toBe(true);
+      expect(result.statusCode).toBe(200);
+      expect(result.failureKind).toBeNull();
+      expect(result.state.health).toBe("healthy");
+      expect(upstream.requests.some((entry) => entry.path.startsWith("/websets"))).toBe(false);
+      const probeRequest = upstream.requests[0]!;
+      expect(probeRequest.method).toBe("POST");
+      expect(probeRequest.path).toBe("/search");
+      expect(probeRequest.headers["x-api-key"]).toBe("exa-search-probe-key");
+      expect(JSON.parse(probeRequest.body!)).toEqual({
+        query: "web search router health check",
+        numResults: 1,
+        type: "lite",
+      });
+
+      upstream.setExaSearchMode("fail401");
+      const unauthorized = await request(ctx.app, "/api/providers/exa/test", { method: "POST" });
+      const unauthorizedResult = (await unauthorized.json()) as {
+        ok: boolean;
+        statusCode: number | null;
+        failureKind: string | null;
+        body: string | null;
+        error: string | null;
+      };
+      expect(unauthorizedResult.ok).toBe(false);
+      expect(unauthorizedResult.statusCode).toBe(401);
+      expect(unauthorizedResult.failureKind).toBe("auth");
+      expect(unauthorizedResult.body).not.toContain("exa-search-probe-key");
+      expect(unauthorizedResult.error).not.toContain("exa-search-probe-key");
+      expect(unauthorizedResult.error).toContain("Exa returned 401 (INVALID_API_KEY)");
+
+      upstream.setExaSearchMode("unexpected");
+      const unexpected = await request(ctx.app, "/api/providers/exa/test", { method: "POST" });
+      const unexpectedResult = (await unexpected.json()) as {
+        ok: boolean;
+        failureKind: string | null;
+      };
+      expect(unexpectedResult.ok).toBe(false);
+      expect(unexpectedResult.failureKind).toBe("invalid_response");
+
+      upstream.setExaSearchMode("invalid");
+      const invalid = await request(ctx.app, "/api/providers/exa/test", { method: "POST" });
+      const invalidResult = (await invalid.json()) as {
+        ok: boolean;
+        failureKind: string | null;
+      };
+      expect(invalidResult.ok).toBe(false);
+      expect(invalidResult.failureKind).toBe("invalid_response");
+
+      upstream.setExaSearchMode("fail429");
+      const limited = await request(ctx.app, "/api/providers/exa/test", { method: "POST" });
+      const limitedResult = (await limited.json()) as {
+        ok: boolean;
+        statusCode: number | null;
+        failureKind: string | null;
+      };
+      expect(limitedResult.ok).toBe(false);
+      expect(limitedResult.statusCode).toBe(429);
+      expect(limitedResult.failureKind).toBe("rate_limit");
+    } finally {
+      upstream.close();
+      ctx.close();
+    }
+  });
+
+  test("Exa search errors classify auth, quota, rate limit, and include tags", async () => {
+    const ctx = await createTestContext();
+    const upstream = startMockUpstream();
+    try {
+      ctx.runtime.settings.update({ routing: { failureThreshold: 10 } });
+      await addProvider(ctx, {
+        id: "exa",
+        type: "exa",
+        baseUrl: upstream.url,
+        apiKey: "exa-search-secret",
+        priority: 100,
+      });
+
+      upstream.setExaSearchMode("fail401");
+      const unauthorized = await postSearch(ctx, "/v2/search");
+      expect(unauthorized.status).toBe(502);
+      const unauthorizedPayload = (await unauthorized.json()) as {
+        error: string;
+        attempts: { failureKind: string | null; error: string | null; statusCode: number | null }[];
+      };
+      expect(unauthorizedPayload.error).toBe("All providers failed");
+      expect(unauthorizedPayload.attempts[0]?.failureKind).toBe("auth");
+      expect(unauthorizedPayload.attempts[0]?.statusCode).toBe(401);
+      expect(unauthorizedPayload.attempts[0]?.error).toContain(
+        "Exa returned 401 (INVALID_API_KEY): Invalid API key: [redacted]",
+      );
+      expect(JSON.stringify(unauthorizedPayload)).not.toContain("exa-search-secret");
+
+      upstream.setExaSearchMode("fail429");
+      const rateLimited = await postSearch(ctx, "/v2/search");
+      expect(rateLimited.status).toBe(502);
+      const ratePayload = (await rateLimited.json()) as {
+        attempts: { failureKind: string | null; error: string | null }[];
+      };
+      expect(ratePayload.attempts[0]?.failureKind).toBe("rate_limit");
+      expect(ratePayload.attempts[0]?.error).toContain("Exa returned 429 (RATE_LIMITED)");
+
+      upstream.setExaSearchMode("fail500");
+      const serverError = await postSearch(ctx, "/v2/search");
+      expect(serverError.status).toBe(502);
+      const serverPayload = (await serverError.json()) as {
+        attempts: { failureKind: string | null; error: string | null }[];
+      };
+      expect(serverPayload.attempts[0]?.failureKind).toBe("server");
+      expect(serverPayload.attempts[0]?.error).toContain("Exa returned 500 (INTERNAL_ERROR)");
+
+      upstream.setExaSearchMode("errorPayload");
+      const clientError = await postSearch(ctx, "/v2/search");
+      expect(clientError.status).toBe(400);
+      const clientText = await clientError.text();
+      expect(clientText).not.toContain("exa-search-secret");
+      const clientPayload = JSON.parse(clientText) as { error: string; tag: string };
+      expect(clientPayload.tag).toBe("MOCK_ERROR");
+      expect(clientPayload.error).toBe("Exa mock error for [redacted]");
+      const clientLog = ctx.runtime.logger.query({ limit: 1 }).rows[0];
+      expect(clientLog?.error).toContain("Exa returned 400 (MOCK_ERROR)");
+      expect(JSON.stringify(clientLog)).not.toContain("exa-search-secret");
+
+      upstream.setExaSearchMode("fail402");
+      const quota = await postSearch(ctx, "/v2/search");
+      expect(quota.status).toBe(502);
+      const quotaPayload = (await quota.json()) as {
+        attempts: { failureKind: string | null; error: string | null }[];
+      };
+      expect(quotaPayload.attempts[0]?.failureKind).toBe("quota");
+      expect(quotaPayload.attempts[0]?.error).toContain("Exa returned 402 (INSUFFICIENT_CREDITS)");
+      const provider = await ctx.runtime.providers.getPublic("exa");
+      expect(provider?.health).toBe("unhealthy");
+      expect(provider?.lastStatusCode).toBe(402);
+    } finally {
+      upstream.close();
+      ctx.close();
+    }
+  });
+
+  test("Exa handles invalid JSON, unexpected payloads, empty results, and missing queries", async () => {
+    const ctx = await createTestContext();
+    const upstream = startMockUpstream();
+    try {
+      await addProvider(ctx, {
+        id: "exa",
+        type: "exa",
+        baseUrl: upstream.url,
+        apiKey: "exa-payload-key",
+        priority: 100,
+      });
+
+      upstream.setExaSearchMode("invalid");
+      const invalid = await postSearch(ctx, "/v2/search");
+      expect(invalid.status).toBe(502);
+      const invalidPayload = (await invalid.json()) as {
+        attempts: { failureKind: string | null; error: string | null }[];
+      };
+      expect(invalidPayload.attempts[0]?.failureKind).toBe("invalid_response");
+      expect(invalidPayload.attempts[0]?.error).toBe("Exa returned invalid JSON");
+
+      upstream.setExaSearchMode("unexpected");
+      const unexpected = await postSearch(ctx, "/v2/search");
+      expect(unexpected.status).toBe(502);
+      const unexpectedPayload = (await unexpected.json()) as {
+        attempts: { failureKind: string | null; error: string | null }[];
+      };
+      expect(unexpectedPayload.attempts[0]?.failureKind).toBe("invalid_response");
+      expect(unexpectedPayload.attempts[0]?.error).toBe("Exa returned an unexpected payload");
+
+      upstream.setExaSearchMode("empty");
+      const empty = await postSearch(ctx, "/v2/search");
+      expect(empty.status).toBe(200);
+      const emptyPayload = (await empty.json()) as {
+        success: boolean;
+        data: { web: unknown[] };
+        creditsUsed: number;
+      };
+      expect(emptyPayload.success).toBe(true);
+      expect(emptyPayload.data.web).toEqual([]);
+      expect(emptyPayload.creditsUsed).toBe(0);
+
+      const requestCount = upstream.requests.length;
+      const missing = await postSearch(ctx, "/v2/search", { limit: 5 });
+      expect(missing.status).toBe(400);
+      expect(((await missing.json()) as { error: string }).error).toBe(
+        "A non-empty query is required",
+      );
+      const blank = await postSearch(ctx, "/v2/search", { query: "   ", limit: 5 });
+      expect(blank.status).toBe(400);
+      expect(upstream.requests.length).toBe(requestCount);
+    } finally {
+      upstream.close();
+      ctx.close();
+    }
+  });
+
+  test("Exa validates base URL, paths, probe mode, arrays, and contents", async () => {
+    const ctx = await createTestContext();
+    try {
+      const response = await request(ctx.app, "/api/providers", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          id: "bad-exa",
+          type: "exa",
+          baseUrl: "ftp://example.com",
+          config: {
+            searchPath: "search",
+            teamPath: "websets/v0/teams/me",
+            probeMode: "auto",
+            type: "",
+            category: 5,
+            includeDomains: "example.com",
+            excludeDomains: [1, "example.com"],
+            contents: ["text"],
+          },
+        }),
+      });
+      expect(response.status).toBe(400);
+      const payload = (await response.json()) as { issues: string[] };
+      const issues = payload.issues.join("; ");
+      expect(issues).toContain("Base URL must be a valid http(s) URL");
+      expect(issues).toContain("Search path must start with /");
+      expect(issues).toContain("Team path must start with /");
+      expect(issues).toContain('Probe mode must be "team" or "search"');
+      expect(issues).toContain("Type must be a non-empty string");
+      expect(issues).toContain("Category must be a non-empty string");
+      expect(issues).toContain("Include domains must be an array of strings");
+      expect(issues).toContain("Exclude domains must be an array of strings");
+      expect(issues).toContain("Contents must be an object");
+    } finally {
+      ctx.close();
+    }
+  });
+
+  test("Tavily maps v1, v2, and unified search responses and records credits", async () => {
+    const ctx = await createTestContext();
+    const upstream = startMockUpstream();
+    try {
+      await addProvider(ctx, {
+        id: "tavily",
+        type: "tavily",
+        baseUrl: upstream.url,
+        apiKey: "tvly-test-key",
+        priority: 100,
+        config: {
+          searchPath: "/search",
+          usagePath: "/usage",
+          searchDepth: "advanced",
+          topic: "news",
+          includeAnswer: "advanced",
+          includeRawContent: "markdown",
+          includeImages: true,
+          includeUsage: true,
+          includeDomains: ["example.com"],
+          excludeDomains: ["spam.example"],
+        },
+      });
+
+      const v1 = await postSearch(ctx, "/v1/search", { query: "tavily query", limit: 2 });
+      expect(v1.status).toBe(200);
+      const v1Payload = (await v1.json()) as {
+        success: boolean;
+        data: {
+          title: string;
+          url: string;
+          description: string;
+          markdown?: string;
+          metadata: Record<string, unknown>;
+        }[];
+      };
+      expect(v1Payload.success).toBe(true);
+      expect(v1Payload.data).toHaveLength(2);
+      expect(v1Payload.data[0]?.url).toBe("https://example.com/tavily");
+      expect(v1Payload.data[0]?.title).toBe("Tavily mock");
+      expect(v1Payload.data[0]?.description).toBe("A Tavily search result");
+      expect(v1Payload.data[0]?.markdown).toBe("# Tavily raw");
+      expect(v1Payload.data[0]?.metadata).toMatchObject({
+        id: "tavily-1",
+        favicon: "https://example.com/favicon.ico",
+        publishedAt: "2026-02-01T00:00:00Z",
+        score: 0.94,
+      });
+      expect(v1Payload.data[1]?.title).toBe("Tavily second");
+
+      const v2 = await postSearch(ctx, "/v2/search", { query: "tavily query", limit: 3 });
+      expect(v2.status).toBe(200);
+      const v2Payload = (await v2.json()) as {
+        success: boolean;
+        data: { web: { title: string; description: string; url: string }[] };
+        creditsUsed: number;
+      };
+      expect(v2Payload.success).toBe(true);
+      expect(v2Payload.data.web).toHaveLength(3);
+      expect(v2Payload.data.web[2]?.title).toBe("Tavily third");
+      expect(v2Payload.creditsUsed).toBe(2);
+      expect(JSON.stringify(v2Payload)).not.toContain("tvly-test-key");
+
+      const unified = await postSearch(ctx, "/api/search", { query: "tavily query", limit: 10 });
+      expect(unified.status).toBe(200);
+      const unifiedPayload = (await unified.json()) as {
+        data: { web: { title: string; url: string }[] };
+        creditsUsed: number;
+      };
+      expect(unifiedPayload.data.web.map((item) => item.title)).toEqual([
+        "Tavily mock",
+        "Tavily second",
+        "Tavily third",
+        "Tavily fourth",
+      ]);
+      expect(unifiedPayload.data.web.some((item) => item.title === "Tavily missing url")).toBe(false);
+      expect(unifiedPayload.creditsUsed).toBe(2);
+
+      const firstRequest = upstream.requests[0]!;
+      expect(firstRequest.method).toBe("POST");
+      expect(firstRequest.path).toBe("/search");
+      expect(firstRequest.headers.authorization).toBe("Bearer tvly-test-key");
+      expect(firstRequest.headers["content-type"]).toContain("application/json");
+      expect(JSON.parse(firstRequest.body!)).toEqual({
+        query: "tavily query",
+        max_results: 2,
+        search_depth: "advanced",
+        include_usage: true,
+        topic: "news",
+        include_answer: "advanced",
+        include_raw_content: "markdown",
+        include_images: true,
+        include_domains: ["example.com"],
+        exclude_domains: ["spam.example"],
+      });
+
+      const logs = ctx.runtime.logger.query({ limit: 10 }).rows;
+      expect(logs).toHaveLength(3);
+      expect(logs.every((row) => row.creditsUsed === 2)).toBe(true);
+      expect(logs.every((row) => row.costUsd === null)).toBe(true);
+
+      const provider = await ctx.runtime.providers.getInternal("tavily");
+      const body = await new Response(JSON.stringify({ query: "raw", limit: 1 })).arrayBuffer();
+      const execution = await tavilyAdapter.execute(
+        provider!,
+        new Request("http://localhost/v2/search", { method: "POST" }),
+        body,
+        "search",
+        ctx.runtime.settings.get(),
+      );
+      expect(execution.ok).toBe(true);
+      expect(JSON.stringify(execution.searchResponse?.raw)).not.toContain("tvly-test-key");
+      expect(execution.searchResponse?.raw).toMatchObject({ api_key: "[redacted]" });
+    } finally {
+      upstream.close();
+      ctx.close();
+    }
+  });
+
+  test("Tavily clamps max_results and forwards safe overflow fields", async () => {
+    const ctx = await createTestContext();
+    const upstream = startMockUpstream();
+    try {
+      await addProvider(ctx, {
+        id: "tavily",
+        type: "tavily",
+        baseUrl: upstream.url,
+        apiKey: "tvly-overflow-key",
+        priority: 100,
+      });
+
+      const defaults = await postSearch(ctx, "/v2/search", { query: "defaults", limit: 50 });
+      expect(defaults.status).toBe(200);
+      expect(JSON.parse(upstream.requests[0]!.body!)).toEqual({
+        query: "defaults",
+        max_results: 20,
+        search_depth: "basic",
+        include_usage: true,
+      });
+
+      const overflow = await postSearch(ctx, "/v2/search", {
+        query: "overflow",
+        limit: 1,
+        search_depth: "ultra-fast",
+        topic: "finance",
+        max_results: 99,
+        include_answer: true,
+        include_raw_content: "text",
+        include_images: true,
+        include_image_descriptions: true,
+        include_domains: ["a.example"],
+        exclude_domains: ["b.example"],
+        include_domains_mode: "strict",
+        time_range: "week",
+        start_date: "2026-01-01",
+        end_date: "2026-01-31",
+        country: "us",
+        chunks_per_source: 3,
+        include_published_date: true,
+        filter_by_published_date: "2026-01-15",
+        max_age_hours: 48,
+        language: "en",
+        filter_by_language: "en",
+        include_favicon: true,
+        auto_parameters: false,
+        exact_match: true,
+        include_usage: false,
+        safe_search: true,
+        api_key: "attacker-key",
+        authorization: "Bearer attacker-token",
+        headers: { authorization: "Bearer attacker-token" },
+        unknown_field: "ignored",
+      });
+      expect(overflow.status).toBe(200);
+      const overflowRequest = upstream.requests[1]!;
+      expect(overflowRequest.headers.authorization).toBe("Bearer tvly-overflow-key");
+      expect(JSON.stringify(overflowRequest.headers)).not.toContain("attacker-token");
+      const overflowBody = JSON.parse(overflowRequest.body!) as Record<string, unknown>;
+      expect(overflowBody).toEqual({
+        query: "overflow",
+        max_results: 20,
+        search_depth: "ultra-fast",
+        include_usage: false,
+        topic: "finance",
+        include_answer: true,
+        include_raw_content: "text",
+        include_images: true,
+        include_image_descriptions: true,
+        include_domains: ["a.example"],
+        exclude_domains: ["b.example"],
+        include_domains_mode: "strict",
+        time_range: "week",
+        start_date: "2026-01-01",
+        end_date: "2026-01-31",
+        country: "us",
+        chunks_per_source: 3,
+        include_published_date: true,
+        filter_by_published_date: "2026-01-15",
+        max_age_hours: 48,
+        language: "en",
+        filter_by_language: "en",
+        include_favicon: true,
+        auto_parameters: false,
+        exact_match: true,
+        safe_search: true,
+      });
+      expect(overflowBody).not.toHaveProperty("api_key");
+      expect(overflowBody).not.toHaveProperty("authorization");
+      expect(overflowBody).not.toHaveProperty("headers");
+      expect(overflowBody).not.toHaveProperty("unknown_field");
+
+      const invalid = await postSearch(ctx, "/v2/search", {
+        query: "ignored overflow",
+        limit: 5,
+        search_depth: "turbo",
+        topic: { value: "news" },
+        max_results: "not-a-number",
+        include_answer: ["advanced"],
+        include_raw_content: 4,
+        include_images: "yes",
+        include_image_descriptions: "no",
+        include_domains: "example.com",
+        exclude_domains: [1, "example.com"],
+        include_domains_mode: 5,
+        time_range: false,
+        start_date: null,
+        end_date: [],
+        chunks_per_source: { value: 2 },
+        include_published_date: null,
+        filter_by_published_date: { value: "2026-01-01" },
+        max_age_hours: "soon",
+        language: ["en"],
+        filter_by_language: 5,
+        include_favicon: "yes",
+        auto_parameters: null,
+        exact_match: 1,
+        include_usage: "no",
+        safe_search: { value: true },
+        api_key: "attacker-key",
+      });
+      expect(invalid.status).toBe(200);
+      expect(JSON.parse(upstream.requests[2]!.body!)).toEqual({
+        query: "ignored overflow",
+        max_results: 5,
+        search_depth: "basic",
+        include_usage: true,
+      });
+
+      const clampedLow = await postSearch(ctx, "/v2/search", {
+        query: "clamped low",
+        limit: 5,
+        max_results: 0,
+      });
+      expect(clampedLow.status).toBe(200);
+      expect(JSON.parse(upstream.requests[3]!.body!)).toEqual({
+        query: "clamped low",
+        max_results: 1,
+        search_depth: "basic",
+        include_usage: true,
+      });
+    } finally {
+      upstream.close();
+      ctx.close();
+    }
+  });
+
+  test("Tavily maps result fields and drops items without urls", async () => {
+    const ctx = await createTestContext();
+    const upstream = startMockUpstream();
+    try {
+      upstream.setTavilyResults([
+        {
+          id: "one",
+          title: "One",
+          url: "https://example.com/one",
+          content: "One content",
+          raw_content: 42,
+          published_date: 123,
+          score: "high",
+          favicon: "https://example.com/favicon.ico",
+        },
+        { title: "No url", content: "Dropped" },
+        {
+          url: "https://example.com/two",
+          title: "Two",
+          content: "Two content",
+          raw_content: "Raw two",
+          score: 0.5,
+          published_date: "2026-03-01",
+        },
+      ]);
+      await addProvider(ctx, {
+        id: "tavily",
+        type: "tavily",
+        baseUrl: upstream.url,
+        apiKey: "tvly-map-key",
+        priority: 100,
+      });
+
+      const response = await postSearch(ctx, "/v2/search", { query: "shape", limit: 10 });
+      expect(response.status).toBe(200);
+      const payload = (await response.json()) as {
+        data: {
+          web: {
+            title: string;
+            url: string;
+            description: string;
+            markdown?: string;
+            metadata: Record<string, unknown>;
+          }[];
+        };
+        creditsUsed: number;
+      };
+      expect(payload.data.web).toHaveLength(2);
+      expect(payload.data.web[0]?.url).toBe("https://example.com/one");
+      expect(payload.data.web[0]?.description).toBe("One content");
+      expect(payload.data.web[0]?.markdown).toBe("One content");
+      expect(payload.data.web[0]?.metadata).toMatchObject({
+        id: "one",
+        favicon: "https://example.com/favicon.ico",
+      });
+      expect(payload.data.web[0]?.metadata.publishedAt).toBeUndefined();
+      expect(payload.data.web[0]?.metadata.score).toBeUndefined();
+      expect(payload.data.web[1]?.markdown).toBe("Raw two");
+      expect(payload.data.web[1]?.metadata).toMatchObject({
+        publishedAt: "2026-03-01",
+        score: 0.5,
+      });
+      expect(payload.creditsUsed).toBe(1);
+    } finally {
+      upstream.close();
+      ctx.close();
+    }
+  });
+
+  test("Tavily default usage probe is free, refreshes credits, and redacts the echoed key", async () => {
+    const ctx = await createTestContext();
+    const upstream = startMockUpstream();
+    try {
+      await addProvider(ctx, {
+        id: "tavily",
+        type: "tavily",
+        baseUrl: upstream.url,
+        apiKey: "tvly-probe-secret",
+        priority: 100,
+      });
+      upstream.setTavilyCredits(321, 2_000);
+
+      const tested = await request(ctx.app, "/api/providers/tavily/test", { method: "POST" });
+      expect(tested.status).toBe(200);
+      const result = (await tested.json()) as {
+        ok: boolean;
+        statusCode: number | null;
+        failureKind: string | null;
+        body: string | null;
+        credits: {
+          remainingCredits: number;
+          planCredits: number | null;
+          periodEnd: string | null;
+        } | null;
+        state: {
+          health: string;
+          creditsRemaining: number | null;
+          creditsPlan: number | null;
+          creditsPeriodEnd: string | null;
+          creditsCheckedAt: string | null;
+        };
+      };
+      expect(result.ok).toBe(true);
+      expect(result.statusCode).toBe(200);
+      expect(result.failureKind).toBeNull();
+      expect(result.body).not.toBeNull();
+      expect(result.body).not.toContain("tvly-probe-secret");
+      expect(result.body).toContain("[redacted]");
+      expect(result.credits).toEqual({
+        remainingCredits: 321,
+        planCredits: 2_000,
+        periodEnd: null,
+      });
+      expect(result.state.health).toBe("healthy");
+      expect(result.state.creditsRemaining).toBe(321);
+      expect(result.state.creditsPlan).toBe(2_000);
+      expect(result.state.creditsPeriodEnd).toBeNull();
+      expect(result.state.creditsCheckedAt).not.toBeNull();
+
+      const usageRequest = upstream.requests.at(-1)!;
+      expect(usageRequest.method).toBe("GET");
+      expect(usageRequest.path).toBe("/usage");
+      expect(usageRequest.headers.authorization).toBe("Bearer tvly-probe-secret");
+      expect(upstream.requests.some((entry) => entry.path === "/search")).toBe(false);
+
+      upstream.setTavilyUsageMode("accountOnly");
+      upstream.setTavilyCredits(42, 500);
+      const fallback = (await (
+        await request(ctx.app, "/api/providers/tavily/test", { method: "POST" })
+      ).json()) as {
+        ok: boolean;
+        credits: {
+          remainingCredits: number;
+          planCredits: number | null;
+          periodEnd: string | null;
+        } | null;
+      };
+      expect(fallback.ok).toBe(true);
+      expect(fallback.credits).toEqual({
+        remainingCredits: 42,
+        planCredits: 500,
+        periodEnd: null,
+      });
+
+      upstream.setTavilyUsageMode("nullKeyLimit");
+      upstream.setTavilyCredits(10, 100);
+      const nullLimit = (await (
+        await request(ctx.app, "/api/providers/tavily/test", { method: "POST" })
+      ).json()) as {
+        ok: boolean;
+        credits: {
+          remainingCredits: number;
+          planCredits: number | null;
+          periodEnd: string | null;
+        } | null;
+      };
+      expect(nullLimit.ok).toBe(true);
+      expect(nullLimit.credits).toEqual({
+        remainingCredits: 10,
+        planCredits: 100,
+        periodEnd: null,
+      });
+
+      upstream.setTavilyUsageMode("noCredits");
+      const noCredits = (await (
+        await request(ctx.app, "/api/providers/tavily/test", { method: "POST" })
+      ).json()) as {
+        ok: boolean;
+        credits: unknown;
+      };
+      expect(noCredits.ok).toBe(true);
+      expect(noCredits.credits ?? null).toBeNull();
+
+      upstream.setTavilyUsageMode("unexpected");
+      const unexpected = (await (
+        await request(ctx.app, "/api/providers/tavily/test", { method: "POST" })
+      ).json()) as { ok: boolean; statusCode: number | null; failureKind: string | null; body: string | null };
+      expect(unexpected.ok).toBe(false);
+      expect(unexpected.statusCode).toBe(200);
+      expect(unexpected.failureKind).toBe("invalid_response");
+      expect(unexpected.body).not.toContain("tvly-probe-secret");
+
+      upstream.setTavilyUsageMode("invalid");
+      const invalid = (await (
+        await request(ctx.app, "/api/providers/tavily/test", { method: "POST" })
+      ).json()) as { ok: boolean; statusCode: number | null; failureKind: string | null };
+      expect(invalid.ok).toBe(false);
+      expect(invalid.statusCode).toBe(200);
+      expect(invalid.failureKind).toBe("invalid_response");
+    } finally {
+      upstream.close();
+      ctx.close();
+    }
+  });
+
+  test("Tavily usage probe zero credits fails quota and classifies failures", async () => {
+    const ctx = await createTestContext();
+    const upstream = startMockUpstream();
+    try {
+      await addProvider(ctx, {
+        id: "tavily",
+        type: "tavily",
+        baseUrl: upstream.url,
+        apiKey: "tvly-quota-secret",
+        priority: 100,
+      });
+      upstream.setTavilyCredits(0, 2_000);
+      const exhausted = (await (
+        await request(ctx.app, "/api/providers/tavily/test", { method: "POST" })
+      ).json()) as {
+        ok: boolean;
+        statusCode: number | null;
+        failureKind: string | null;
+        body: string | null;
+        error: string | null;
+        credits: {
+          remainingCredits: number;
+          planCredits: number | null;
+          periodEnd: string | null;
+        } | null;
+        state: { health: string; creditsRemaining: number | null };
+      };
+      expect(exhausted.ok).toBe(false);
+      expect(exhausted.statusCode).toBe(200);
+      expect(exhausted.failureKind).toBe("quota");
+      expect(exhausted.body).not.toContain("tvly-quota-secret");
+      expect(exhausted.error).toContain("0 remaining credits");
+      expect(exhausted.credits).toEqual({
+        remainingCredits: 0,
+        planCredits: 2_000,
+        periodEnd: null,
+      });
+      expect(exhausted.state.health).toBe("unhealthy");
+      expect(exhausted.state.creditsRemaining).toBe(0);
+
+      upstream.setTavilyCredits(10, 2_000);
+      const cases: Array<{
+        mode: "fail401" | "fail429" | "fail432" | "fail433" | "fail434" | "fail500";
+        statusCode: number;
+        failureKind: string;
+        errorText: string;
+      }> = [
+        {
+          mode: "fail401",
+          statusCode: 401,
+          failureKind: "auth",
+          errorText: "Tavily returned 401: Invalid API key: [redacted]",
+        },
+        {
+          mode: "fail429",
+          statusCode: 429,
+          failureKind: "rate_limit",
+          errorText: "Tavily returned 429: Rate limit exceeded",
+        },
+        {
+          mode: "fail432",
+          statusCode: 432,
+          failureKind: "quota",
+          errorText: "Tavily returned 432: Plan usage limit reached",
+        },
+        {
+          mode: "fail433",
+          statusCode: 433,
+          failureKind: "quota",
+          errorText: "Tavily returned 433: Pay-as-you-go usage limit reached",
+        },
+        {
+          mode: "fail434",
+          statusCode: 434,
+          failureKind: "rate_limit",
+          errorText: "Tavily returned 434: Too many concurrent requests",
+        },
+        {
+          mode: "fail500",
+          statusCode: 500,
+          failureKind: "server",
+          errorText: "Tavily returned 500: Server error",
+        },
+      ];
+      for (const entry of cases) {
+        upstream.setTavilyUsageMode(entry.mode);
+        const tested = await request(ctx.app, "/api/providers/tavily/test", { method: "POST" });
+        const result = (await tested.json()) as {
+          ok: boolean;
+          statusCode: number | null;
+          failureKind: string | null;
+          body: string | null;
+          error: string | null;
+        };
+        expect(result.ok).toBe(false);
+        expect(result.statusCode).toBe(entry.statusCode);
+        expect(result.failureKind).toBe(entry.failureKind);
+        expect(result.error).toContain(entry.errorText);
+        expect(result.error).not.toContain("tvly-quota-secret");
+        expect(result.body).not.toContain("tvly-quota-secret");
+      }
+    } finally {
+      upstream.close();
+      ctx.close();
+    }
+  });
+
+  test("Tavily search probe consumes one search and validates results", async () => {
+    const ctx = await createTestContext();
+    const upstream = startMockUpstream();
+    try {
+      await addProvider(ctx, {
+        id: "tavily",
+        type: "tavily",
+        baseUrl: upstream.url,
+        apiKey: "tvly-search-probe-key",
+        priority: 100,
+        config: { probeMode: "search" },
+      });
+
+      const tested = await request(ctx.app, "/api/providers/tavily/test", { method: "POST" });
+      expect(tested.status).toBe(200);
+      const result = (await tested.json()) as {
+        ok: boolean;
+        statusCode: number | null;
+        failureKind: string | null;
+        body: string | null;
+        state: { health: string };
+      };
+      expect(result.ok).toBe(true);
+      expect(result.statusCode).toBe(200);
+      expect(result.failureKind).toBeNull();
+      expect(result.state.health).toBe("healthy");
+      expect(result.body).not.toContain("tvly-search-probe-key");
+      expect(result.body).toContain("[redacted]");
+      expect(upstream.requests.some((entry) => entry.path === "/usage")).toBe(false);
+      const probeRequest = upstream.requests[0]!;
+      expect(probeRequest.method).toBe("POST");
+      expect(probeRequest.path).toBe("/search");
+      expect(probeRequest.headers.authorization).toBe("Bearer tvly-search-probe-key");
+      expect(JSON.parse(probeRequest.body!)).toEqual({
+        query: "web search router health check",
+        max_results: 1,
+        search_depth: "basic",
+      });
+
+      upstream.setTavilySearchMode("fail401");
+      const unauthorized = (await (
+        await request(ctx.app, "/api/providers/tavily/test", { method: "POST" })
+      ).json()) as {
+        ok: boolean;
+        statusCode: number | null;
+        failureKind: string | null;
+        body: string | null;
+        error: string | null;
+        hint: string | null;
+      };
+      expect(unauthorized.ok).toBe(false);
+      expect(unauthorized.statusCode).toBe(401);
+      expect(unauthorized.failureKind).toBe("auth");
+      expect(unauthorized.body).not.toContain("tvly-search-probe-key");
+      expect(unauthorized.error).toContain("Tavily returned 401: Invalid API key: [redacted]");
+      expect(unauthorized.hint).toContain("Authentication failed");
+
+      upstream.setTavilySearchMode("unexpected");
+      const unexpected = (await (
+        await request(ctx.app, "/api/providers/tavily/test", { method: "POST" })
+      ).json()) as { ok: boolean; failureKind: string | null };
+      expect(unexpected.ok).toBe(false);
+      expect(unexpected.failureKind).toBe("invalid_response");
+
+      upstream.setTavilySearchMode("missingResults");
+      const missing = (await (
+        await request(ctx.app, "/api/providers/tavily/test", { method: "POST" })
+      ).json()) as { ok: boolean; failureKind: string | null };
+      expect(missing.ok).toBe(false);
+      expect(missing.failureKind).toBe("invalid_response");
+
+      upstream.setTavilySearchMode("invalid");
+      const invalid = (await (
+        await request(ctx.app, "/api/providers/tavily/test", { method: "POST" })
+      ).json()) as { ok: boolean; failureKind: string | null };
+      expect(invalid.ok).toBe(false);
+      expect(invalid.failureKind).toBe("invalid_response");
+
+      upstream.setTavilySearchMode("fail429");
+      const limited = (await (
+        await request(ctx.app, "/api/providers/tavily/test", { method: "POST" })
+      ).json()) as { ok: boolean; statusCode: number | null; failureKind: string | null };
+      expect(limited.ok).toBe(false);
+      expect(limited.statusCode).toBe(429);
+      expect(limited.failureKind).toBe("rate_limit");
+    } finally {
+      upstream.close();
+      ctx.close();
+    }
+  });
+
+  test("Tavily search errors parse detail shapes and classify statuses", async () => {
+    const ctx = await createTestContext();
+    const upstream = startMockUpstream();
+    try {
+      ctx.runtime.settings.update({ routing: { failureThreshold: 10 } });
+      await addProvider(ctx, {
+        id: "tavily",
+        type: "tavily",
+        baseUrl: upstream.url,
+        apiKey: "tvly-error-secret",
+        priority: 100,
+      });
+
+      upstream.setTavilySearchMode("fail401");
+      const unauthorized = await postSearch(ctx, "/v2/search");
+      expect(unauthorized.status).toBe(502);
+      const unauthorizedPayload = (await unauthorized.json()) as {
+        error: string;
+        attempts: { failureKind: string | null; error: string | null; statusCode: number | null }[];
+      };
+      expect(unauthorizedPayload.error).toBe("All providers failed");
+      expect(unauthorizedPayload.attempts[0]?.failureKind).toBe("auth");
+      expect(unauthorizedPayload.attempts[0]?.statusCode).toBe(401);
+      expect(unauthorizedPayload.attempts[0]?.error).toBe(
+        "Tavily returned 401: Invalid API key: [redacted]",
+      );
+      expect(JSON.stringify(unauthorizedPayload)).not.toContain("tvly-error-secret");
+
+      upstream.setTavilySearchMode("fail422");
+      const validation = await postSearch(ctx, "/v2/search");
+      expect(validation.status).toBe(422);
+      const validationText = await validation.text();
+      expect(validationText).not.toContain("tvly-error-secret");
+      const validationPayload = JSON.parse(validationText) as {
+        detail: { msg: string }[];
+      };
+      expect(validationPayload.detail.map((item) => item.msg)).toEqual([
+        "Input should be less than or equal to 20",
+        "Input should be general, news, or finance",
+      ]);
+      const validationLog = ctx.runtime.logger.query({ limit: 1 }).rows[0];
+      expect(validationLog?.error).toContain(
+        "Tavily returned 422: Input should be less than or equal to 20; Input should be general, news, or finance",
+      );
+
+      upstream.setTavilySearchMode("detailString");
+      const detailString = await postSearch(ctx, "/v2/search");
+      expect(detailString.status).toBe(400);
+      const detailText = await detailString.text();
+      expect(detailText).not.toContain("tvly-error-secret");
+      expect(JSON.parse(detailText)).toEqual({ detail: "Bad request for [redacted]" });
+      const detailLog = ctx.runtime.logger.query({ limit: 1 }).rows[0];
+      expect(detailLog?.error).toBe("Tavily returned 400: Bad request for [redacted]");
+
+      upstream.setTavilySearchMode("errorPayload");
+      const errorPayload = await postSearch(ctx, "/v2/search");
+      expect(errorPayload.status).toBe(400);
+      const errorText = await errorPayload.text();
+      expect(errorText).not.toContain("tvly-error-secret");
+      expect(JSON.parse(errorText)).toEqual({ error: "Tavily mock error for [redacted]" });
+
+      upstream.setTavilySearchMode("messagePayload");
+      const messagePayload = await postSearch(ctx, "/v2/search");
+      expect(messagePayload.status).toBe(400);
+      const messageText = await messagePayload.text();
+      expect(messageText).not.toContain("tvly-error-secret");
+      expect(JSON.parse(messageText)).toEqual({ message: "Tavily mock message for [redacted]" });
+
+      const failedCases: Array<{
+        mode: "fail402" | "fail429" | "fail432" | "fail433" | "fail434" | "fail500";
+        statusCode: number;
+        failureKind: string;
+        errorText: string;
+      }> = [
+        {
+          mode: "fail402",
+          statusCode: 402,
+          failureKind: "quota",
+          errorText: "Tavily returned 402: Insufficient credits",
+        },
+        {
+          mode: "fail429",
+          statusCode: 429,
+          failureKind: "rate_limit",
+          errorText: "Tavily returned 429: Rate limit exceeded",
+        },
+        {
+          mode: "fail432",
+          statusCode: 432,
+          failureKind: "quota",
+          errorText: "Tavily returned 432: Plan usage limit reached",
+        },
+        {
+          mode: "fail433",
+          statusCode: 433,
+          failureKind: "quota",
+          errorText: "Tavily returned 433: Pay-as-you-go usage limit reached",
+        },
+        {
+          mode: "fail434",
+          statusCode: 434,
+          failureKind: "rate_limit",
+          errorText: "Tavily returned 434: Too many concurrent requests",
+        },
+        {
+          mode: "fail500",
+          statusCode: 500,
+          failureKind: "server",
+          errorText: "Tavily returned 500: Server error",
+        },
+      ];
+      for (const entry of failedCases) {
+        upstream.setTavilySearchMode(entry.mode);
+        const response = await postSearch(ctx, "/v2/search");
+        expect(response.status).toBe(502);
+        const payload = (await response.json()) as {
+          attempts: { failureKind: string | null; error: string | null; statusCode: number | null }[];
+        };
+        expect(payload.attempts[0]?.failureKind).toBe(entry.failureKind);
+        expect(payload.attempts[0]?.statusCode).toBe(entry.statusCode);
+        expect(payload.attempts[0]?.error).toContain(entry.errorText);
+        expect(JSON.stringify(payload)).not.toContain("tvly-error-secret");
+      }
+      const provider = await ctx.runtime.providers.getPublic("tavily");
+      expect(provider?.health).toBe("unhealthy");
+      expect(provider?.lastStatusCode).toBe(500);
+    } finally {
+      upstream.close();
+      ctx.close();
+    }
+  });
+
+  test("Tavily handles invalid JSON, unexpected payloads, empty results, and missing queries", async () => {
+    const ctx = await createTestContext();
+    const upstream = startMockUpstream();
+    try {
+      ctx.runtime.settings.update({ routing: { failureThreshold: 10 } });
+      await addProvider(ctx, {
+        id: "tavily",
+        type: "tavily",
+        baseUrl: upstream.url,
+        apiKey: "tvly-payload-key",
+        priority: 100,
+      });
+
+      upstream.setTavilySearchMode("invalid");
+      const invalid = await postSearch(ctx, "/v2/search");
+      expect(invalid.status).toBe(502);
+      const invalidPayload = (await invalid.json()) as {
+        attempts: { failureKind: string | null; error: string | null }[];
+      };
+      expect(invalidPayload.attempts[0]?.failureKind).toBe("invalid_response");
+      expect(invalidPayload.attempts[0]?.error).toBe("Tavily returned invalid JSON");
+
+      upstream.setTavilySearchMode("unexpected");
+      const unexpected = await postSearch(ctx, "/v2/search");
+      expect(unexpected.status).toBe(502);
+      const unexpectedPayload = (await unexpected.json()) as {
+        attempts: { failureKind: string | null; error: string | null }[];
+      };
+      expect(unexpectedPayload.attempts[0]?.failureKind).toBe("invalid_response");
+      expect(unexpectedPayload.attempts[0]?.error).toBe("Tavily returned an unexpected payload");
+
+      upstream.setTavilySearchMode("missingResults");
+      const missing = await postSearch(ctx, "/v2/search");
+      expect(missing.status).toBe(502);
+      const missingPayload = (await missing.json()) as {
+        attempts: { failureKind: string | null; error: string | null }[];
+      };
+      expect(missingPayload.attempts[0]?.failureKind).toBe("invalid_response");
+      expect(missingPayload.attempts[0]?.error).toBe("Tavily returned an unexpected payload");
+
+      upstream.setTavilySearchMode("empty");
+      const empty = await postSearch(ctx, "/v2/search");
+      expect(empty.status).toBe(200);
+      const emptyPayload = (await empty.json()) as {
+        success: boolean;
+        data: { web: unknown[] };
+        creditsUsed: number;
+      };
+      expect(emptyPayload.success).toBe(true);
+      expect(emptyPayload.data.web).toEqual([]);
+      expect(emptyPayload.creditsUsed).toBe(1);
+      const emptyLog = ctx.runtime.logger.query({ limit: 1 }).rows[0];
+      expect(emptyLog?.creditsUsed).toBe(1);
+      expect(emptyLog?.costUsd).toBeNull();
+
+      const requestCount = upstream.requests.length;
+      const missingQuery = await postSearch(ctx, "/v2/search", { limit: 5 });
+      expect(missingQuery.status).toBe(400);
+      expect(((await missingQuery.json()) as { error: string }).error).toBe(
+        "A non-empty query is required",
+      );
+      const blankQuery = await postSearch(ctx, "/v2/search", { query: "   ", limit: 5 });
+      expect(blankQuery.status).toBe(400);
+      expect(upstream.requests.length).toBe(requestCount);
+    } finally {
+      upstream.close();
+      ctx.close();
+    }
+  });
+
+  test("Tavily validates base URL, paths, probe mode, depth, topic, and field types", async () => {
+    const ctx = await createTestContext();
+    try {
+      const response = await request(ctx.app, "/api/providers", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          id: "bad-tavily",
+          type: "tavily",
+          baseUrl: "ftp://example.com",
+          config: {
+            searchPath: "search",
+            usagePath: "usage",
+            probeMode: "auto",
+            searchDepth: "deep",
+            topic: "sports",
+            includeAnswer: "full",
+            includeRawContent: "html",
+            includeImages: "yes",
+            includeUsage: "yes",
+            includeDomains: "example.com",
+            excludeDomains: [1, "example.com"],
+          },
+        }),
+      });
+      expect(response.status).toBe(400);
+      const payload = (await response.json()) as { issues: string[] };
+      const issues = payload.issues.join("; ");
+      expect(issues).toContain("Base URL must be a valid http(s) URL");
+      expect(issues).toContain("Search path must start with /");
+      expect(issues).toContain("Usage path must start with /");
+      expect(issues).toContain('Probe mode must be "usage" or "search"');
+      expect(issues).toContain('Search depth must be "basic", "advanced", "fast", or "ultra-fast"');
+      expect(issues).toContain('Topic must be "general", "news", or "finance"');
+      expect(issues).toContain('Include answer must be a boolean, "basic", or "advanced"');
+      expect(issues).toContain('Include raw content must be a boolean, "markdown", or "text"');
+      expect(issues).toContain("Include images must be a boolean");
+      expect(issues).toContain("Include usage must be a boolean");
+      expect(issues).toContain("Include domains must be an array of strings");
+      expect(issues).toContain("Exclude domains must be an array of strings");
     } finally {
       ctx.close();
     }

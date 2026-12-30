@@ -1,4 +1,4 @@
-import { Boxes, Flame, Globe2, Search, SquareTerminal, Waves } from "lucide-react";
+import { Boxes, Compass, Flame, Globe2, Search, Sparkles, SquareTerminal, Waves } from "lucide-react";
 import type { Provider, ProviderHealth, ProviderType } from "../lib/api";
 import { formatDate, formatMoney, formatNumber, formatRelative } from "../lib/format";
 import { Badge, type Tone } from "./ui";
@@ -95,7 +95,9 @@ export function CreditBadge({
     return null;
   }
   if (
-    (provider.type !== "firecrawl" && provider.type !== "serapi") ||
+    (provider.type !== "firecrawl" &&
+      provider.type !== "serapi" &&
+      provider.type !== "tavily") ||
     provider.creditsRemaining === null
   ) {
     return null;
@@ -124,6 +126,8 @@ const PROVIDER_ICONS = {
   deepseek: Waves,
   opencode: SquareTerminal,
   serapi: Search,
+  exa: Sparkles,
+  tavily: Compass,
   generic: Globe2,
 } as const;
 

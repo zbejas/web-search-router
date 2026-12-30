@@ -1,4 +1,4 @@
-export type ProviderType = "firecrawl" | "deepseek" | "opencode" | "serapi" | "generic";
+export type ProviderType = "firecrawl" | "deepseek" | "opencode" | "serapi" | "exa" | "tavily" | "generic";
 
 export type ProviderHealth = "healthy" | "unhealthy" | "unknown";
 

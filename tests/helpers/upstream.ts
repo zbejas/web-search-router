@@ -21,6 +21,34 @@ export type SerapiAccountMode =
   | "fallback"
   | "unexpected";
 
+export type ExaMode =
+  | MockMode
+  | "fail403"
+  | "fail404"
+  | "errorPayload"
+  | "unexpected"
+  | "empty";
+
+export type TavilySearchMode =
+  | MockMode
+  | "fail422"
+  | "fail432"
+  | "fail433"
+  | "fail434"
+  | "detailString"
+  | "errorPayload"
+  | "messagePayload"
+  | "missingResults"
+  | "unexpected"
+  | "empty";
+
+export type TavilyUsageMode =
+  | TavilySearchMode
+  | "accountOnly"
+  | "nullKeyLimit"
+  | "noCredits"
+  | "missingFields";
+
 export interface CapturedRequest {
   method: string;
   path: string;
@@ -40,6 +68,16 @@ export interface MockUpstream {
   serapiAccountMode: SerapiAccountMode;
   serapiCreditsRemaining: number;
   serapiPlanCredits: number;
+  exaSearchMode: ExaMode;
+  exaTeamMode: ExaMode;
+  exaCostTotal: number | null;
+  exaResults: unknown[];
+  tavilySearchMode: TavilySearchMode;
+  tavilyUsageMode: TavilyUsageMode;
+  tavilyCreditsRemaining: number;
+  tavilyPlanCredits: number;
+  tavilySearchCredits: number | null;
+  tavilyResults: unknown[];
   creditsRemaining: number;
   setMode: (mode: MockMode) => void;
   setHealthMode: (mode: "ok" | "fail") => void;
@@ -49,6 +87,15 @@ export interface MockUpstream {
   setSerapiSearchMode: (mode: SerapiSearchMode) => void;
   setSerapiAccountMode: (mode: SerapiAccountMode) => void;
   setSerapiCredits: (remaining: number, plan?: number) => void;
+  setExaSearchMode: (mode: ExaMode) => void;
+  setExaTeamMode: (mode: ExaMode) => void;
+  setExaCostTotal: (total: number | null) => void;
+  setExaResults: (results: unknown[]) => void;
+  setTavilySearchMode: (mode: TavilySearchMode) => void;
+  setTavilyUsageMode: (mode: TavilyUsageMode) => void;
+  setTavilyCredits: (remaining: number, plan?: number) => void;
+  setTavilySearchCredits: (credits: number | null) => void;
+  setTavilyResults: (results: unknown[]) => void;
   setCredits: (credits: number) => void;
   close: () => void;
 }
@@ -68,6 +115,290 @@ function firecrawlSearch(version: "v1" | "v2", title: string): unknown {
   };
 }
 
+function defaultExaResults(): unknown[] {
+  return [
+    {
+      id: "exa-1",
+      url: "https://example.com/exa",
+      title: "Exa mock",
+      text: "An Exa search result",
+      summary: "Exa search summary",
+      highlights: ["Exa highlight one", "Exa highlight two"],
+      publishedDate: "2026-03-01T00:00:00.000Z",
+      author: "Exa Author",
+      favicon: "https://example.com/favicon.ico",
+      image: "https://example.com/image.png",
+      score: 0.91,
+    },
+    {
+      id: "exa-2",
+      url: "https://example.com/exa-highlights",
+      title: "Exa highlights",
+      text: "Highlights content",
+      highlights: ["First highlight", "Second highlight"],
+    },
+    {
+      id: "exa-3",
+      url: "https://example.com/exa-fallback",
+      title: "Exa content fallback",
+      text: "Fallback content",
+      summary: 42,
+    },
+    {
+      id: "exa-missing",
+      title: "Exa missing url",
+      text: "Dropped because it has no url",
+      summary: "Should be dropped",
+    },
+    {
+      id: "exa-4",
+      url: "https://example.com/exa-fourth",
+      title: "Exa fourth",
+      text: "A fourth Exa result",
+    },
+  ];
+}
+
+function isExaSearchRequest(req: Request, body: string | null): boolean {
+  if (req.headers.has("x-api-key")) return true;
+  if (!body) return false;
+  try {
+    const parsed = JSON.parse(body) as Record<string, unknown>;
+    return Boolean(
+      parsed &&
+        typeof parsed === "object" &&
+        "numResults" in parsed &&
+        "type" in parsed,
+    );
+  } catch {
+    return false;
+  }
+}
+
+function exaSearchPayload(results: unknown[], costTotal: number | null): Record<string, unknown> {
+  const payload: Record<string, unknown> = {
+    requestId: "exa-mock-request",
+    results,
+  };
+  if (costTotal !== null) {
+    payload.costDollars = { total: costTotal, search: costTotal };
+  }
+  return payload;
+}
+
+function exaFailureResponse(mode: ExaMode, apiKey: string | null): Response {
+  if (mode === "invalid") return failureResponse("invalid");
+  let status = 500;
+  let tag = "INTERNAL_ERROR";
+  let error = "Server error";
+  if (mode === "fail400") {
+    status = 400;
+    tag = "INVALID_REQUEST";
+    error = "Bad request from upstream";
+  } else if (mode === "fail401") {
+    status = 401;
+    tag = "INVALID_API_KEY";
+    error = `Invalid API key: ${apiKey ?? ""}`;
+  } else if (mode === "fail402") {
+    status = 402;
+    tag = "INSUFFICIENT_CREDITS";
+    error = "Insufficient credits";
+  } else if (mode === "fail403") {
+    status = 403;
+    tag = "FORBIDDEN";
+    error = "Team access unavailable";
+  } else if (mode === "fail404") {
+    status = 404;
+    tag = "NOT_FOUND";
+    error = "Endpoint not found";
+  } else if (mode === "fail429") {
+    status = 429;
+    tag = "RATE_LIMITED";
+    error = "Rate limit exceeded";
+  } else if (mode === "errorPayload") {
+    status = 400;
+    tag = "MOCK_ERROR";
+    error = `Exa mock error for ${apiKey ?? ""}`;
+  }
+  const init: ResponseInit =
+    status === 429
+      ? { status, headers: { "retry-after": "30" } }
+      : { status };
+  return Response.json({ requestId: "exa-mock-request", error, tag }, init);
+}
+
+function bearerToken(req: Request): string | null {
+  const header = req.headers.get("authorization");
+  if (!header) return null;
+  const match = /^Bearer\s+(.+)$/i.exec(header.trim());
+  return match?.[1] ?? null;
+}
+
+function isTavilySearchRequest(req: Request, body: string | null): boolean {
+  if (req.method !== "POST") return false;
+  if (!bearerToken(req)) return false;
+  if (!body) return false;
+  try {
+    const parsed = JSON.parse(body) as Record<string, unknown>;
+    return Boolean(
+      parsed &&
+        typeof parsed === "object" &&
+        !Array.isArray(parsed) &&
+        ("max_results" in parsed || "search_depth" in parsed || "include_usage" in parsed),
+    );
+  } catch {
+    return false;
+  }
+}
+
+function defaultTavilyResults(): unknown[] {
+  return [
+    {
+      id: "tavily-1",
+      title: "Tavily mock",
+      url: "https://example.com/tavily",
+      content: "A Tavily search result",
+      raw_content: "# Tavily raw",
+      published_date: "2026-02-01T00:00:00Z",
+      score: 0.94,
+      favicon: "https://example.com/favicon.ico",
+    },
+    {
+      title: "Tavily second",
+      url: "https://example.com/tavily-2",
+      content: "A second Tavily result",
+      score: 0.71,
+    },
+    {
+      title: "Tavily missing url",
+      content: "Dropped because it has no url",
+    },
+    {
+      title: "Tavily third",
+      url: "https://example.com/tavily-3",
+      content: "A third Tavily result",
+    },
+    {
+      title: "Tavily fourth",
+      url: "https://example.com/tavily-4",
+      content: "A fourth Tavily result",
+    },
+  ];
+}
+
+function tavilySearchPayload(
+  results: unknown[],
+  credits: number,
+  apiKey: string | null,
+): Record<string, unknown> {
+  const payload: Record<string, unknown> = {
+    request_id: "tavily-mock-request",
+    response_time: 0.12,
+    results,
+    usage: { credits },
+  };
+  if (apiKey) payload.api_key = apiKey;
+  return payload;
+}
+
+function tavilyUsagePayload(
+  state: { tavilyCreditsRemaining: number; tavilyPlanCredits: number },
+  mode: TavilyUsageMode,
+  apiKey: string | null,
+): Response {
+  const planLimit = state.tavilyPlanCredits;
+  const planUsage = planLimit - state.tavilyCreditsRemaining;
+  const keyField = apiKey ? { api_key: apiKey } : {};
+  if (mode === "accountOnly") {
+    return Response.json({
+      account: { plan_limit: planLimit, plan_usage: planUsage },
+      ...keyField,
+    });
+  }
+  if (mode === "nullKeyLimit") {
+    return Response.json({
+      key: { limit: null, usage: 12 },
+      account: { plan_limit: planLimit, plan_usage: planUsage },
+      ...keyField,
+    });
+  }
+  if (mode === "noCredits" || mode === "empty") {
+    return Response.json({ key: {}, account: {}, ...keyField });
+  }
+  return Response.json({
+    key: { usage: planUsage, limit: planLimit },
+    account: {
+      current_plan: "Researcher",
+      plan_usage: planUsage,
+      plan_limit: planLimit,
+      paygo_usage: 0,
+      paygo_limit: 0,
+    },
+    ...keyField,
+  });
+}
+
+function tavilyFailureResponse(
+  mode: TavilySearchMode | TavilyUsageMode,
+  apiKey: string | null,
+): Response {
+  if (mode === "invalid") return failureResponse("invalid");
+  const respond = (status: number, payload: unknown): Response =>
+    Response.json(
+      payload,
+      status === 429 || status === 434
+        ? { status, headers: { "retry-after": "30" } }
+        : { status },
+    );
+  if (mode === "fail400") {
+    return respond(400, { detail: { error: "Bad request from upstream" } });
+  }
+  if (mode === "fail401") {
+    return respond(401, { detail: { error: `Invalid API key: ${apiKey ?? ""}` } });
+  }
+  if (mode === "fail402") {
+    return respond(402, { detail: { error: "Insufficient credits" } });
+  }
+  if (mode === "fail422") {
+    return respond(422, {
+      detail: [
+        {
+          loc: ["body", "max_results"],
+          msg: "Input should be less than or equal to 20",
+          type: "less_than_equal",
+        },
+        {
+          loc: ["body", "topic"],
+          msg: "Input should be general, news, or finance",
+          type: "literal_error",
+        },
+      ],
+    });
+  }
+  if (mode === "fail429") {
+    return respond(429, { detail: { error: "Rate limit exceeded" } });
+  }
+  if (mode === "fail432") {
+    return respond(432, { detail: { error: "Plan usage limit reached" } });
+  }
+  if (mode === "fail433") {
+    return respond(433, { detail: { error: "Pay-as-you-go usage limit reached" } });
+  }
+  if (mode === "fail434") {
+    return respond(434, { detail: { error: "Too many concurrent requests" } });
+  }
+  if (mode === "detailString") {
+    return respond(400, { detail: `Bad request for ${apiKey ?? ""}` });
+  }
+  if (mode === "errorPayload") {
+    return respond(400, { error: `Tavily mock error for ${apiKey ?? ""}` });
+  }
+  if (mode === "messagePayload") {
+    return respond(400, { message: `Tavily mock message for ${apiKey ?? ""}` });
+  }
+  return respond(500, { detail: { error: "Server error" } });
+}
+
 export function startMockUpstream(port = 0): MockUpstream {
   const requests: CapturedRequest[] = [];
   const state = {
@@ -81,6 +412,16 @@ export function startMockUpstream(port = 0): MockUpstream {
     serapiCreditsRemaining: 1_000,
     serapiPlanCredits: 5_000,
     serapiRenewalDate: "2027-01-15T00:00:00.000Z",
+    exaSearchMode: "ok" as ExaMode,
+    exaTeamMode: "ok" as ExaMode,
+    exaCostTotal: 0.007 as number | null,
+    exaResults: defaultExaResults(),
+    tavilySearchMode: "ok" as TavilySearchMode,
+    tavilyUsageMode: "ok" as TavilyUsageMode,
+    tavilyCreditsRemaining: 1_000,
+    tavilyPlanCredits: 5_000,
+    tavilySearchCredits: null as number | null,
+    tavilyResults: defaultTavilyResults(),
     creditsRemaining: 1_000,
   };
 
@@ -290,6 +631,68 @@ export function startMockUpstream(port = 0): MockUpstream {
         });
       }
 
+      if (url.pathname === "/websets/v0/teams/me" && req.method === "GET") {
+        const apiKey = req.headers.get("x-api-key");
+        const mode = state.mode !== "ok" ? state.mode : state.exaTeamMode;
+        if (state.mode === "ok" && mode === "timeout") await Bun.sleep(2_000);
+        if (mode === "invalid") return failureResponse("invalid");
+        if (mode === "unexpected") return Response.json([]);
+        if (mode === "empty") return Response.json({});
+        if (mode !== "ok") return exaFailureResponse(mode, apiKey);
+        return Response.json({
+          id: "team_mock",
+          name: "Mock Team",
+          apiKey,
+          api_key: apiKey,
+          createdAt: "2026-01-01T00:00:00.000Z",
+        });
+      }
+
+      if (url.pathname === "/search" && req.method === "POST" && isExaSearchRequest(req, body)) {
+        const apiKey = req.headers.get("x-api-key");
+        const mode = state.mode !== "ok" ? state.mode : state.exaSearchMode;
+        if (state.mode === "ok" && mode === "timeout") await Bun.sleep(2_000);
+        if (mode === "invalid") return failureResponse("invalid");
+        if (mode === "unexpected") return Response.json({ requestId: "exa-mock-request" });
+        if (mode === "empty") return Response.json(exaSearchPayload([], state.exaCostTotal));
+        if (mode !== "ok") return exaFailureResponse(mode, apiKey);
+        return Response.json(exaSearchPayload(state.exaResults, state.exaCostTotal));
+      }
+
+      if (url.pathname === "/search" && req.method === "POST" && isTavilySearchRequest(req, body)) {
+        const apiKey = bearerToken(req);
+        const mode = state.mode !== "ok" ? state.mode : state.tavilySearchMode;
+        if (state.mode === "ok" && mode === "timeout") await Bun.sleep(2_000);
+        let credits = state.tavilySearchCredits;
+        if (credits === null) {
+          try {
+            const parsed = body ? (JSON.parse(body) as Record<string, unknown>) : {};
+            credits = parsed.search_depth === "advanced" ? 2 : 1;
+          } catch {
+            credits = 1;
+          }
+        }
+        if (mode === "invalid") return failureResponse("invalid");
+        if (mode === "missingResults") {
+          return Response.json({
+            request_id: "tavily-mock-request",
+            response_time: 0.12,
+            usage: { credits },
+          });
+        }
+        if (mode === "unexpected") {
+          return Response.json({
+            request_id: "tavily-mock-request",
+            results: { web: [] },
+          });
+        }
+        if (mode === "empty") {
+          return Response.json(tavilySearchPayload([], credits, apiKey));
+        }
+        if (mode !== "ok") return tavilyFailureResponse(mode, apiKey);
+        return Response.json(tavilySearchPayload(state.tavilyResults, credits, apiKey));
+      }
+
       if (url.pathname === "/console/api/usage/summary") {
         if (state.usageAccess === "forbidden") {
           return Response.json({ _tag: "Forbidden" }, { status: 403 });
@@ -369,8 +772,28 @@ export function startMockUpstream(port = 0): MockUpstream {
       }
 
       if (url.pathname === "/usage") {
+        const apiKey = bearerToken(req);
+        const mode = state.mode !== "ok" ? state.mode : state.tavilyUsageMode;
+        if (state.mode === "ok" && mode === "timeout") await Bun.sleep(2_000);
+        if (mode === "invalid") return failureResponse("invalid");
+        if (mode === "unexpected") return Response.json({ message: "unexpected" });
+        if (mode === "missingFields") {
+          return Response.json({
+            message: "no key or account",
+            ...(apiKey ? { api_key: apiKey } : {}),
+          });
+        }
+        if (
+          mode === "ok" ||
+          mode === "accountOnly" ||
+          mode === "nullKeyLimit" ||
+          mode === "noCredits" ||
+          mode === "empty"
+        ) {
+          return tavilyUsagePayload(state, mode, apiKey);
+        }
         if (state.mode !== "ok") return failureResponse(state.mode);
-        return Response.json({ usage: 1 });
+        return tavilyFailureResponse(mode, apiKey);
       }
 
       if (url.pathname === "/res/v1/web/search") {
@@ -445,6 +868,66 @@ export function startMockUpstream(port = 0): MockUpstream {
     set serapiPlanCredits(value: number) {
       state.serapiPlanCredits = value;
     },
+    get exaSearchMode() {
+      return state.exaSearchMode;
+    },
+    set exaSearchMode(value: ExaMode) {
+      state.exaSearchMode = value;
+    },
+    get exaTeamMode() {
+      return state.exaTeamMode;
+    },
+    set exaTeamMode(value: ExaMode) {
+      state.exaTeamMode = value;
+    },
+    get exaCostTotal() {
+      return state.exaCostTotal;
+    },
+    set exaCostTotal(value: number | null) {
+      state.exaCostTotal = value;
+    },
+    get exaResults() {
+      return state.exaResults;
+    },
+    set exaResults(value: unknown[]) {
+      state.exaResults = value;
+    },
+    get tavilySearchMode() {
+      return state.tavilySearchMode;
+    },
+    set tavilySearchMode(value: TavilySearchMode) {
+      state.tavilySearchMode = value;
+    },
+    get tavilyUsageMode() {
+      return state.tavilyUsageMode;
+    },
+    set tavilyUsageMode(value: TavilyUsageMode) {
+      state.tavilyUsageMode = value;
+    },
+    get tavilyCreditsRemaining() {
+      return state.tavilyCreditsRemaining;
+    },
+    set tavilyCreditsRemaining(value: number) {
+      state.tavilyCreditsRemaining = value;
+    },
+    get tavilyPlanCredits() {
+      return state.tavilyPlanCredits;
+    },
+    set tavilyPlanCredits(value: number) {
+      state.tavilyPlanCredits = value;
+    },
+    get tavilySearchCredits() {
+      return state.tavilySearchCredits;
+    },
+    set tavilySearchCredits(value: number | null) {
+      state.tavilySearchCredits = value;
+    },
+    get tavilyResults() {
+      return state.tavilyResults;
+    },
+    set tavilyResults(value: unknown[]) {
+      state.tavilyResults = value;
+    },
     get creditsRemaining() {
       return state.creditsRemaining;
     },
@@ -475,6 +958,34 @@ export function startMockUpstream(port = 0): MockUpstream {
     setSerapiCredits: (remaining, plan) => {
       state.serapiCreditsRemaining = remaining;
       if (typeof plan === "number") state.serapiPlanCredits = plan;
+    },
+    setExaSearchMode: (mode) => {
+      state.exaSearchMode = mode;
+    },
+    setExaTeamMode: (mode) => {
+      state.exaTeamMode = mode;
+    },
+    setExaCostTotal: (total) => {
+      state.exaCostTotal = total;
+    },
+    setExaResults: (results) => {
+      state.exaResults = results;
+    },
+    setTavilySearchMode: (mode) => {
+      state.tavilySearchMode = mode;
+    },
+    setTavilyUsageMode: (mode) => {
+      state.tavilyUsageMode = mode;
+    },
+    setTavilyCredits: (remaining, plan) => {
+      state.tavilyCreditsRemaining = remaining;
+      if (typeof plan === "number") state.tavilyPlanCredits = plan;
+    },
+    setTavilySearchCredits: (credits) => {
+      state.tavilySearchCredits = credits;
+    },
+    setTavilyResults: (results) => {
+      state.tavilyResults = results;
     },
     setCredits: (credits) => {
       state.creditsRemaining = credits;

@@ -330,6 +330,45 @@ describe("health service", () => {
     }
   });
 
+  test("refreshes SerpApi credits for a healthy provider on the health interval", async () => {
+    const ctx = await createTestContext();
+    const upstream = startMockUpstream();
+    try {
+      const created = await request(ctx.app, "/api/providers", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          id: "serapi",
+          type: "serapi",
+          baseUrl: upstream.url,
+          apiKey: "serapi-health-key",
+          priority: 100,
+        }),
+      });
+      expect(created.status).toBe(201);
+
+      const first = await ctx.runtime.health.runDueChecks({ force: true });
+      expect(first[0]?.ok).toBe(true);
+      expect((await ctx.runtime.providers.getPublic("serapi"))?.creditsRemaining).toBe(1_000);
+      expect(upstream.requests.some((entry) => entry.path.startsWith("/search.json"))).toBe(false);
+
+      upstream.setSerapiCredits(37, 2_500);
+      ctx.runtime.db
+        .prepare("UPDATE providers SET last_checked_at = datetime('now', '-1 hour') WHERE id = ?")
+        .run("serapi");
+      const refreshed = await ctx.runtime.health.runDueChecks();
+      expect(refreshed.length).toBe(1);
+      const state = await ctx.runtime.providers.getPublic("serapi");
+      expect(state?.health).toBe("healthy");
+      expect(state?.creditsRemaining).toBe(37);
+      expect(state?.creditsPlan).toBe(2_500);
+      expect(upstream.requests.some((entry) => entry.path.startsWith("/search.json"))).toBe(false);
+    } finally {
+      upstream.close();
+      ctx.close();
+    }
+  });
+
   test("refreshes OpenCode billing on the health interval with the free usage probe", async () => {
     const ctx = await createTestContext();
     const upstream = startMockUpstream();

@@ -289,8 +289,9 @@ export class ProviderStore {
       : existing.capabilities;
     const enabledChanged = merged.enabled !== existing.enabled;
     const health = enabledChanged && merged.enabled ? "unknown" : existing.health;
+    const keepsCredits = merged.type === "firecrawl" || merged.type === "serapi";
     const clearCredits =
-      merged.type !== "firecrawl" || input.apiKey === null || input.apiKey === "";
+      !keepsCredits || input.apiKey === null || input.apiKey === "";
     const clearBilling = typeChanged || input.apiKey !== undefined;
 
     this.db

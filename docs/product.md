@@ -22,14 +22,14 @@ Operators run the service with Bun or Docker Compose, open a browser dashboard, 
 
 ## Capabilities and Constraints
 
-- Provider adapters: Firecrawl Cloud and self-hosted, DeepSeek `POST /v1/tools/search`, OpenCode Console hosted web search, and a configurable generic REST adapter with a broad preset library: Tavily, Brave, SearXNG, Exa, Serper, DuckDuckGo, Google CSE, SerpAPI, SearchApi, ScrapingDog, ValueSERP, Zenserp, Kagi, You.com, NewsAPI, GNews, Hacker News, GitHub, Stack Exchange, Reddit, Crossref, Semantic Scholar, and Google Books.
+- Provider adapters: Firecrawl Cloud and self-hosted, DeepSeek `POST /v1/tools/search`, OpenCode Console hosted web search, SerpApi `GET /search.json` with a free `/account` credit probe, and a configurable generic REST adapter with a broad preset library: Tavily, Brave, SearXNG, Exa, Serper, DuckDuckGo, Google CSE, SerpAPI preset, SearchApi, ScrapingDog, ValueSERP, Zenserp, Kagi, You.com, NewsAPI, GNews, Hacker News, GitHub, Stack Exchange, Reddit, Crossref, Semantic Scholar, and Google Books.
 - Firecrawl v1 and v2 response shapes are preserved for passthrough. Non-Firecrawl search results are normalized into the matching v1 or v2 shape.
 - Higher priority numbers win. Manual disable is separate from automatic unhealthy state. Manually disabled providers are never routed to.
 - Failed providers are auto-disabled after a configurable number of consecutive failures. Probes run on a configurable interval. Successful probes re-enable them. Healthy providers are not probed by default.
 - If no healthy provider works, auto-disabled providers can be tried as a last resort; the operator can turn this off.
 - Provider API keys are encrypted at rest and never returned by the API. Request logs redact credentials.
 - Authentication is disabled on first run. Enabling it requires an admin account. Proxy traffic then requires a router API key.
-- DeepSeek search is billed per successful request. Firecrawl health probes use the free readiness endpoint; credit checks validate the key, surface the remaining balance in the dashboard, and keep credit-exhausted providers out of rotation until the balance returns.
+- DeepSeek search is billed per successful request. Firecrawl health probes use the free readiness endpoint; credit checks validate the key, surface the remaining balance in the dashboard, and keep credit-exhausted providers out of rotation until the balance returns. SerpApi account probes are free and surface remaining plan searches in the dashboard; the optional search probe consumes one search.
 - The old project's data migrates in place: `proxy.db`, `endpoints.json`, and `settings.json` are imported, old `fr_` keys remain valid, and new keys use the `wsr_` prefix.
 - There is no `.env` requirement. Configuration is stored in SQLite and edited in the dashboard.
 - Runtime: Bun, Elysia, React, Vite, Tailwind, SQLite, Playwright for browser tests.

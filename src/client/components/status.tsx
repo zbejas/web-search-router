@@ -1,4 +1,4 @@
-import { Boxes, Flame, Globe2, SquareTerminal, Waves } from "lucide-react";
+import { Boxes, Flame, Globe2, Search, SquareTerminal, Waves } from "lucide-react";
 import type { Provider, ProviderHealth, ProviderType } from "../lib/api";
 import { formatDate, formatMoney, formatNumber, formatRelative } from "../lib/format";
 import { Badge, type Tone } from "./ui";
@@ -94,7 +94,12 @@ export function CreditBadge({
     }
     return null;
   }
-  if (provider.type !== "firecrawl" || provider.creditsRemaining === null) return null;
+  if (
+    (provider.type !== "firecrawl" && provider.type !== "serapi") ||
+    provider.creditsRemaining === null
+  ) {
+    return null;
+  }
   const details = [`Checked ${formatRelative(provider.creditsCheckedAt)}`];
   if (provider.creditsPlan !== null) {
     details.push(`Plan ${formatNumber(provider.creditsPlan)} credits`);
@@ -118,6 +123,7 @@ const PROVIDER_ICONS = {
   firecrawl: Flame,
   deepseek: Waves,
   opencode: SquareTerminal,
+  serapi: Search,
   generic: Globe2,
 } as const;
 

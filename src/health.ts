@@ -19,6 +19,7 @@ function usesMeteredProbe(provider: ProviderRecord): boolean {
   const mode = (provider.config as { probeMode?: unknown }).probeMode;
   if (provider.type === "firecrawl") return mode !== "readiness";
   if (provider.type === "opencode") return mode !== "search";
+  if (provider.type === "serapi") return mode !== "search";
   return false;
 }
 

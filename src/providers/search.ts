@@ -30,6 +30,7 @@ export function buildFirecrawlSearchResponse(
   version: ApiVersion,
   routerMeta?: Record<string, unknown>,
 ): Record<string, unknown> {
+  // Adapters return results in best-first order, so positions follow that order.
   const items = search.results.map(toFirecrawlItem);
   const id = crypto.randomUUID();
   const base: Record<string, unknown> = {

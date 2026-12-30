@@ -14,6 +14,7 @@ import {
   hintForStatus,
   jsonResponse,
   searchRequestFromBody,
+  sortByMetric,
   statusFailureKind,
   timedFetch,
   upstreamFailure,
@@ -361,9 +362,8 @@ function normalizeResults(record: Record<string, unknown>, limit: number): Searc
     };
     if (rawContent !== undefined) result.markdown = rawContent;
     results.push(result);
-    if (results.length >= limit) break;
   }
-  return results.slice(0, limit);
+  return sortByMetric(results, (item) => item.score, "desc").slice(0, limit);
 }
 
 function creditsFromPayload(record: Record<string, unknown>): number | null {

@@ -78,7 +78,7 @@ Scopes can be updated on an active key without reissuing it via `PATCH /api/keys
 | `POST /v2/batch/scrape`, `GET /v2/batch/scrape/:id` | `batch_scrape` | Firecrawl passthrough |
 | Any other `/v1/*` or `/v2/*` | `proxy` | Firecrawl passthrough |
 
-Non-Firecrawl providers support `search` only. `search` requests to those providers are normalized into the version of the incoming path; `/api/search` always uses v2. A request for an operation no enabled provider supports returns `501`.
+Non-Firecrawl providers support `search` only. `search` requests to those providers are normalized into the version of the incoming path; `/api/search` always uses v2. Normalized results are ordered best-first by the provider adapter before the request limit is applied, and `position` is assigned `1..n` from that final order. Firecrawl passthrough responses are not normalized, reordered, or renumbered. A request for an operation no enabled provider supports returns `501`.
 
 Example:
 
@@ -127,7 +127,7 @@ curl -X POST http://localhost:8123/api/search \
 }
 ```
 
-Firecrawl passthrough responses are not re-serialized. A `/v2/search` request sent to Firecrawl returns Firecrawl's exact body, including `creditsUsed` and `id`.
+Firecrawl passthrough responses are not re-serialized or reordered. A `/v2/search` request sent to Firecrawl returns Firecrawl's exact body, including `creditsUsed`, `id`, and result order.
 
 ### Router response headers
 

@@ -56,7 +56,9 @@ Web Search Router puts one stable endpoint in front of all of them:
 - **Last-resort routing.** If every healthy provider fails, auto-disabled providers
   can be retried once before the router returns an error.
 - **Firecrawl-compatible surface.** `/v1/*` and `/v2/*` preserve native shapes.
-  Non-Firecrawl search results are normalized into the same v1/v2 envelopes.
+  Non-Firecrawl search results are normalized into the same v1/v2 envelopes and
+  ordered best-first by provider score or position before the request limit is
+  applied. Firecrawl passthrough is not reordered.
 - **Unified search.** `POST /api/search` returns the v2-shaped envelope regardless
   of provider.
 - **Encrypted secrets.** Provider keys are AES-GCM encrypted at rest with a local

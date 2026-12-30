@@ -2034,7 +2034,7 @@ describe("provider adapters", () => {
     }
   });
 
-  test("Tavily maps result fields and drops items without urls", async () => {
+  test("Tavily maps result fields, drops items without urls, and sorts by score", async () => {
     const ctx = await createTestContext();
     const upstream = startMockUpstream();
     try {
@@ -2082,20 +2082,21 @@ describe("provider adapters", () => {
         creditsUsed: number;
       };
       expect(payload.data.web).toHaveLength(2);
-      expect(payload.data.web[0]?.url).toBe("https://example.com/one");
-      expect(payload.data.web[0]?.description).toBe("One content");
-      expect(payload.data.web[0]?.markdown).toBe("One content");
+      expect(payload.data.web[0]?.url).toBe("https://example.com/two");
+      expect(payload.data.web[0]?.markdown).toBe("Raw two");
       expect(payload.data.web[0]?.metadata).toMatchObject({
-        id: "one",
-        favicon: "https://example.com/favicon.ico",
-      });
-      expect(payload.data.web[0]?.metadata.publishedAt).toBeUndefined();
-      expect(payload.data.web[0]?.metadata.score).toBeUndefined();
-      expect(payload.data.web[1]?.markdown).toBe("Raw two");
-      expect(payload.data.web[1]?.metadata).toMatchObject({
         publishedAt: "2026-03-01",
         score: 0.5,
       });
+      expect(payload.data.web[1]?.url).toBe("https://example.com/one");
+      expect(payload.data.web[1]?.description).toBe("One content");
+      expect(payload.data.web[1]?.markdown).toBe("One content");
+      expect(payload.data.web[1]?.metadata).toMatchObject({
+        id: "one",
+        favicon: "https://example.com/favicon.ico",
+      });
+      expect(payload.data.web[1]?.metadata.publishedAt).toBeUndefined();
+      expect(payload.data.web[1]?.metadata.score).toBeUndefined();
       expect(payload.creditsUsed).toBe(1);
     } finally {
       upstream.close();
@@ -2670,6 +2671,520 @@ describe("provider adapters", () => {
       expect(issues).toContain("Include domains must be an array of strings");
       expect(issues).toContain("Exclude domains must be an array of strings");
     } finally {
+      ctx.close();
+    }
+  });
+
+  test("DeepSeek sorts by rerank_score descending before applying the limit", async () => {
+    const ctx = await createTestContext();
+    const upstream = startMockUpstream();
+    try {
+      upstream.setDeepseekResults([
+        {
+          title: "DeepSeek low",
+          url: "https://example.com/deepseek-low",
+          snippet: "Low",
+          rerank_score: 0.2,
+        },
+        {
+          title: "DeepSeek missing url",
+          rerank_score: 99,
+        },
+        {
+          title: "DeepSeek tie first",
+          url: "https://example.com/deepseek-tie-1",
+          snippet: "Tie 1",
+          rerank_score: 0.5,
+        },
+        {
+          title: "DeepSeek missing first",
+          url: "https://example.com/deepseek-missing-1",
+          snippet: "Missing 1",
+        },
+        {
+          title: "DeepSeek highest",
+          url: "https://example.com/deepseek-highest",
+          snippet: "High",
+          rerank_score: 0.95,
+        },
+        {
+          title: "DeepSeek tie second",
+          url: "https://example.com/deepseek-tie-2",
+          snippet: "Tie 2",
+          rerank_score: 0.5,
+        },
+        {
+          title: "DeepSeek missing second",
+          url: "https://example.com/deepseek-missing-2",
+          snippet: "Missing 2",
+        },
+      ]);
+      await addProvider(ctx, {
+        id: "deepseek",
+        type: "deepseek",
+        baseUrl: upstream.url,
+        apiKey: "sk-test",
+        priority: 100,
+      });
+
+      const limited = await postSearch(ctx, "/v2/search", { query: "order", limit: 3 });
+      expect(limited.status).toBe(200);
+      const limitedPayload = (await limited.json()) as {
+        data: {
+          web: { title: string; position: number; metadata: { score?: number } }[];
+        };
+      };
+      expect(limitedPayload.data.web.map((item) => item.title)).toEqual([
+        "DeepSeek highest",
+        "DeepSeek tie first",
+        "DeepSeek tie second",
+      ]);
+      expect(limitedPayload.data.web.map((item) => item.position)).toEqual([1, 2, 3]);
+      expect(limitedPayload.data.web.map((item) => item.metadata.score)).toEqual([
+        0.95, 0.5, 0.5,
+      ]);
+
+      const full = await postSearch(ctx, "/v2/search", { query: "order", limit: 10 });
+      expect(full.status).toBe(200);
+      const fullPayload = (await full.json()) as {
+        data: {
+          web: { title: string; position: number; metadata: { score?: number } }[];
+        };
+      };
+      expect(fullPayload.data.web.map((item) => item.title)).toEqual([
+        "DeepSeek highest",
+        "DeepSeek tie first",
+        "DeepSeek tie second",
+        "DeepSeek low",
+        "DeepSeek missing first",
+        "DeepSeek missing second",
+      ]);
+      expect(fullPayload.data.web.map((item) => item.position)).toEqual([1, 2, 3, 4, 5, 6]);
+      expect(fullPayload.data.web[4]?.metadata.score).toBeUndefined();
+      expect(fullPayload.data.web[5]?.metadata.score).toBeUndefined();
+    } finally {
+      upstream.close();
+      ctx.close();
+    }
+  });
+
+  test("Exa sorts by score descending and keeps unscored items and ties stable", async () => {
+    const ctx = await createTestContext();
+    const upstream = startMockUpstream();
+    try {
+      upstream.setExaResults([
+        {
+          title: "Exa unscored first",
+          url: "https://example.com/exa-unscored-1",
+          text: "One",
+        },
+        {
+          title: "Exa low",
+          url: "https://example.com/exa-low",
+          text: "Low",
+          score: 0.2,
+        },
+        {
+          title: "Exa missing url",
+          text: "Drop",
+          score: 0.99,
+        },
+        {
+          title: "Exa tie first",
+          url: "https://example.com/exa-tie-1",
+          text: "Tie 1",
+          score: 0.8,
+        },
+        {
+          title: "Exa highest",
+          url: "https://example.com/exa-highest",
+          text: "High",
+          score: 0.97,
+        },
+        {
+          title: "Exa tie second",
+          url: "https://example.com/exa-tie-2",
+          text: "Tie 2",
+          score: 0.8,
+        },
+        {
+          title: "Exa unscored second",
+          url: "https://example.com/exa-unscored-2",
+          text: "Two",
+        },
+      ]);
+      await addProvider(ctx, {
+        id: "exa",
+        type: "exa",
+        baseUrl: upstream.url,
+        apiKey: "exa-test-key",
+        priority: 100,
+      });
+
+      const limited = await postSearch(ctx, "/v2/search", { query: "order", limit: 3 });
+      expect(limited.status).toBe(200);
+      const limitedPayload = (await limited.json()) as {
+        data: {
+          web: { title: string; position: number; metadata: { score?: number } }[];
+        };
+      };
+      expect(limitedPayload.data.web.map((item) => item.title)).toEqual([
+        "Exa highest",
+        "Exa tie first",
+        "Exa tie second",
+      ]);
+      expect(limitedPayload.data.web.map((item) => item.position)).toEqual([1, 2, 3]);
+      expect(limitedPayload.data.web.map((item) => item.metadata.score)).toEqual([
+        0.97, 0.8, 0.8,
+      ]);
+
+      const full = await postSearch(ctx, "/v2/search", { query: "order", limit: 10 });
+      expect(full.status).toBe(200);
+      const fullPayload = (await full.json()) as {
+        data: {
+          web: { title: string; position: number; metadata: { score?: number } }[];
+        };
+      };
+      expect(fullPayload.data.web.map((item) => item.title)).toEqual([
+        "Exa highest",
+        "Exa tie first",
+        "Exa tie second",
+        "Exa low",
+        "Exa unscored first",
+        "Exa unscored second",
+      ]);
+      expect(fullPayload.data.web.map((item) => item.position)).toEqual([1, 2, 3, 4, 5, 6]);
+      expect(fullPayload.data.web[4]?.metadata.score).toBeUndefined();
+      expect(fullPayload.data.web[5]?.metadata.score).toBeUndefined();
+
+      upstream.setExaResults([
+        { title: "Exa only A", url: "https://example.com/exa-a", text: "A" },
+        { title: "Exa only B", url: "https://example.com/exa-b", text: "B" },
+        { title: "Exa only C", url: "https://example.com/exa-c", text: "C" },
+      ]);
+      const unscored = await postSearch(ctx, "/v2/search", { query: "order", limit: 2 });
+      expect(unscored.status).toBe(200);
+      const unscoredPayload = (await unscored.json()) as {
+        data: { web: { title: string; position: number }[] };
+      };
+      expect(unscoredPayload.data.web.map((item) => item.title)).toEqual([
+        "Exa only A",
+        "Exa only B",
+      ]);
+      expect(unscoredPayload.data.web.map((item) => item.position)).toEqual([1, 2]);
+    } finally {
+      upstream.close();
+      ctx.close();
+    }
+  });
+
+  test("Tavily sorts by score descending with unscored items last before the limit", async () => {
+    const ctx = await createTestContext();
+    const upstream = startMockUpstream();
+    try {
+      upstream.setTavilyResults([
+        {
+          title: "Tavily unscored first",
+          url: "https://example.com/tavily-unscored-1",
+          content: "One",
+        },
+        {
+          title: "Tavily low",
+          url: "https://example.com/tavily-low",
+          content: "Low",
+          score: 0.15,
+        },
+        {
+          title: "Tavily missing url",
+          content: "Drop",
+          score: 0.99,
+        },
+        {
+          title: "Tavily tie first",
+          url: "https://example.com/tavily-tie-1",
+          content: "Tie 1",
+          score: 0.6,
+        },
+        {
+          title: "Tavily highest",
+          url: "https://example.com/tavily-highest",
+          content: "High",
+          score: 0.93,
+        },
+        {
+          title: "Tavily tie second",
+          url: "https://example.com/tavily-tie-2",
+          content: "Tie 2",
+          score: 0.6,
+        },
+        {
+          title: "Tavily unscored second",
+          url: "https://example.com/tavily-unscored-2",
+          content: "Two",
+          score: "high",
+        },
+      ]);
+      await addProvider(ctx, {
+        id: "tavily",
+        type: "tavily",
+        baseUrl: upstream.url,
+        apiKey: "tvly-test-key",
+        priority: 100,
+      });
+
+      const limited = await postSearch(ctx, "/v2/search", { query: "order", limit: 3 });
+      expect(limited.status).toBe(200);
+      const limitedPayload = (await limited.json()) as {
+        data: {
+          web: { title: string; position: number; metadata: { score?: number } }[];
+        };
+      };
+      expect(limitedPayload.data.web.map((item) => item.title)).toEqual([
+        "Tavily highest",
+        "Tavily tie first",
+        "Tavily tie second",
+      ]);
+      expect(limitedPayload.data.web.map((item) => item.position)).toEqual([1, 2, 3]);
+      expect(limitedPayload.data.web.map((item) => item.metadata.score)).toEqual([
+        0.93, 0.6, 0.6,
+      ]);
+
+      const full = await postSearch(ctx, "/v2/search", { query: "order", limit: 10 });
+      expect(full.status).toBe(200);
+      const fullPayload = (await full.json()) as {
+        data: {
+          web: { title: string; position: number; metadata: { score?: number } }[];
+        };
+      };
+      expect(fullPayload.data.web.map((item) => item.title)).toEqual([
+        "Tavily highest",
+        "Tavily tie first",
+        "Tavily tie second",
+        "Tavily low",
+        "Tavily unscored first",
+        "Tavily unscored second",
+      ]);
+      expect(fullPayload.data.web.map((item) => item.position)).toEqual([1, 2, 3, 4, 5, 6]);
+      expect(fullPayload.data.web[4]?.metadata.score).toBeUndefined();
+      expect(fullPayload.data.web[5]?.metadata.score).toBeUndefined();
+    } finally {
+      upstream.close();
+      ctx.close();
+    }
+  });
+
+  test("generic adapter sorts by configured score descending before the limit", async () => {
+    const ctx = await createTestContext();
+    const upstream = startMockUpstream();
+    try {
+      upstream.setGenericResults([
+        {
+          title: "Generic unscored first",
+          url: "https://example.com/generic-unscored-1",
+          content: "One",
+        },
+        {
+          title: "Generic low",
+          url: "https://example.com/generic-low",
+          content: "Low",
+          rank_score: 0.2,
+        },
+        {
+          title: "Generic missing url",
+          content: "Drop",
+          rank_score: 99,
+        },
+        {
+          title: "Generic tie first",
+          url: "https://example.com/generic-tie-1",
+          content: "Tie 1",
+          rank_score: 0.65,
+        },
+        {
+          title: "Generic highest",
+          url: "https://example.com/generic-highest",
+          content: "High",
+          rank_score: 0.94,
+        },
+        {
+          title: "Generic tie second",
+          url: "https://example.com/generic-tie-2",
+          content: "Tie 2",
+          rank_score: 0.65,
+        },
+        {
+          title: "Generic unscored second",
+          url: "https://example.com/generic-unscored-2",
+          content: "Two",
+          rank_score: "high",
+        },
+      ]);
+      await addProvider(ctx, {
+        id: "generic",
+        type: "generic",
+        baseUrl: upstream.url,
+        priority: 100,
+        config: {
+          auth: { type: "none" },
+          search: {
+            method: "POST",
+            path: "/search",
+            body: { query: "{{query}}", limit: "{{limit}}" },
+            resultsPath: "results",
+            fields: {
+              title: "title",
+              url: "url",
+              description: "content",
+              content: "content",
+              score: "rank_score",
+            },
+          },
+        },
+      });
+
+      const limited = await postSearch(ctx, "/v2/search", { query: "order", limit: 3 });
+      expect(limited.status).toBe(200);
+      const limitedPayload = (await limited.json()) as {
+        data: {
+          web: { title: string; position: number; metadata: { score?: number } }[];
+        };
+        creditsUsed: number;
+      };
+      expect(limitedPayload.data.web.map((item) => item.title)).toEqual([
+        "Generic highest",
+        "Generic tie first",
+        "Generic tie second",
+      ]);
+      expect(limitedPayload.data.web.map((item) => item.position)).toEqual([1, 2, 3]);
+      expect(limitedPayload.data.web.map((item) => item.metadata.score)).toEqual([
+        0.94, 0.65, 0.65,
+      ]);
+      expect(limitedPayload.creditsUsed).toBe(1);
+
+      const full = await postSearch(ctx, "/v2/search", { query: "order", limit: 10 });
+      expect(full.status).toBe(200);
+      const fullPayload = (await full.json()) as {
+        data: {
+          web: { title: string; position: number; metadata: { score?: number } }[];
+        };
+      };
+      expect(fullPayload.data.web.map((item) => item.title)).toEqual([
+        "Generic highest",
+        "Generic tie first",
+        "Generic tie second",
+        "Generic low",
+        "Generic unscored first",
+        "Generic unscored second",
+      ]);
+      expect(fullPayload.data.web.map((item) => item.position)).toEqual([1, 2, 3, 4, 5, 6]);
+      expect(fullPayload.data.web[4]?.metadata.score).toBeUndefined();
+      expect(fullPayload.data.web[5]?.metadata.score).toBeUndefined();
+    } finally {
+      upstream.close();
+      ctx.close();
+    }
+  });
+
+  test("SerpApi sorts by position ascending before the limit and preserves metadata position", async () => {
+    const ctx = await createTestContext();
+    const upstream = startMockUpstream();
+    try {
+      upstream.setSerapiResults([
+        {
+          position: 10,
+          title: "SerpApi tenth",
+          link: "https://example.com/serapi-10",
+          snippet: "Tenth",
+        },
+        {
+          position: 3,
+          title: "SerpApi third",
+          link: "https://example.com/serapi-3",
+          snippet: "Third",
+        },
+        {
+          title: "SerpApi missing first",
+          link: "https://example.com/serapi-missing-1",
+          snippet: "Missing 1",
+        },
+        {
+          position: 1,
+          title: "SerpApi first",
+          link: "https://example.com/serapi-1",
+          snippet: "First",
+        },
+        {
+          position: 2,
+          title: "SerpApi second",
+          link: "https://example.com/serapi-2",
+          snippet: "Second",
+        },
+        {
+          position: 0,
+          title: "SerpApi missing link",
+          snippet: "Drop",
+        },
+        {
+          title: "SerpApi missing second",
+          link: "https://example.com/serapi-missing-2",
+          snippet: "Missing 2",
+        },
+      ]);
+      await addProvider(ctx, {
+        id: "serapi",
+        type: "serapi",
+        baseUrl: upstream.url,
+        apiKey: "serapi-test-key",
+        priority: 100,
+      });
+
+      const limited = await postSearch(ctx, "/v2/search", { query: "order", limit: 2 });
+      expect(limited.status).toBe(200);
+      const limitedPayload = (await limited.json()) as {
+        data: {
+          web: {
+            title: string;
+            position: number;
+            metadata: { position?: number };
+          }[];
+        };
+        creditsUsed: number;
+      };
+      expect(limitedPayload.data.web.map((item) => item.title)).toEqual([
+        "SerpApi first",
+        "SerpApi second",
+      ]);
+      expect(limitedPayload.data.web.map((item) => item.position)).toEqual([1, 2]);
+      expect(limitedPayload.data.web.map((item) => item.metadata.position)).toEqual([1, 2]);
+      expect(limitedPayload.creditsUsed).toBe(1);
+
+      const full = await postSearch(ctx, "/v2/search", { query: "order", limit: 10 });
+      expect(full.status).toBe(200);
+      const fullPayload = (await full.json()) as {
+        data: {
+          web: {
+            title: string;
+            position: number;
+            metadata: { position?: number };
+          }[];
+        };
+      };
+      expect(fullPayload.data.web.map((item) => item.title)).toEqual([
+        "SerpApi first",
+        "SerpApi second",
+        "SerpApi third",
+        "SerpApi tenth",
+        "SerpApi missing first",
+        "SerpApi missing second",
+      ]);
+      expect(fullPayload.data.web.map((item) => item.position)).toEqual([1, 2, 3, 4, 5, 6]);
+      expect(fullPayload.data.web.slice(0, 4).map((item) => item.metadata.position)).toEqual([
+        1, 2, 3, 10,
+      ]);
+      expect(fullPayload.data.web[4]?.metadata.position).toBeUndefined();
+      expect(fullPayload.data.web[5]?.metadata.position).toBeUndefined();
+    } finally {
+      upstream.close();
       ctx.close();
     }
   });

@@ -14,6 +14,7 @@ import {
   hintForStatus,
   jsonResponse,
   searchRequestFromBody,
+  sortByMetric,
   statusFailureKind,
   timedFetch,
   upstreamFailure,
@@ -34,10 +35,10 @@ function asString(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
-function normalizeResults(payload: unknown): SearchResult[] {
+function normalizeResults(payload: unknown, limit: number): SearchResult[] {
   const results = (payload as { results?: unknown })?.results;
   if (!Array.isArray(results)) return [];
-  return results
+  const mapped = results
     .map((item): SearchResult | null => {
       if (!item || typeof item !== "object") return null;
       const value = item as Record<string, unknown>;
@@ -50,7 +51,10 @@ function normalizeResults(payload: unknown): SearchResult[] {
         content: asString(value.content) ?? asString(value.summary),
         siteName: asString(value.site_name),
         publishedAt: asString(value.date),
-        score: typeof value.rerank_score === "number" ? value.rerank_score : undefined,
+        score:
+          typeof value.rerank_score === "number" && Number.isFinite(value.rerank_score)
+            ? value.rerank_score
+            : undefined,
         metadata: {
           authority: value.authority,
           siteIcon: value.site_icon,
@@ -58,6 +62,7 @@ function normalizeResults(payload: unknown): SearchResult[] {
       };
     })
     .filter((item): item is SearchResult => item !== null);
+  return sortByMetric(mapped, (item) => item.score, "desc").slice(0, limit);
 }
 
 export const deepseekAdapter: ProviderAdapter = {
@@ -155,7 +160,7 @@ export const deepseekAdapter: ProviderAdapter = {
       }
       const payloadJson = (await response.clone().json()) as unknown;
       const searchResponse: SearchResponse = {
-        results: normalizeResults(payloadJson),
+        results: normalizeResults(payloadJson, parsed.limit),
         raw: payloadJson,
       };
       return {

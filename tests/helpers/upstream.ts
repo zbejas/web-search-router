@@ -72,12 +72,15 @@ export interface MockUpstream {
   exaTeamMode: ExaMode;
   exaCostTotal: number | null;
   exaResults: unknown[];
+  deepseekResults: unknown[];
+  serapiResults: unknown[];
   tavilySearchMode: TavilySearchMode;
   tavilyUsageMode: TavilyUsageMode;
   tavilyCreditsRemaining: number;
   tavilyPlanCredits: number;
   tavilySearchCredits: number | null;
   tavilyResults: unknown[];
+  genericResults: unknown[];
   creditsRemaining: number;
   setMode: (mode: MockMode) => void;
   setHealthMode: (mode: "ok" | "fail") => void;
@@ -91,11 +94,14 @@ export interface MockUpstream {
   setExaTeamMode: (mode: ExaMode) => void;
   setExaCostTotal: (total: number | null) => void;
   setExaResults: (results: unknown[]) => void;
+  setDeepseekResults: (results: unknown[]) => void;
+  setSerapiResults: (results: unknown[]) => void;
   setTavilySearchMode: (mode: TavilySearchMode) => void;
   setTavilyUsageMode: (mode: TavilyUsageMode) => void;
   setTavilyCredits: (remaining: number, plan?: number) => void;
   setTavilySearchCredits: (credits: number | null) => void;
   setTavilyResults: (results: unknown[]) => void;
+  setGenericResults: (results: unknown[]) => void;
   setCredits: (credits: number) => void;
   close: () => void;
 }
@@ -113,6 +119,66 @@ function firecrawlSearch(version: "v1" | "v2", title: string): unknown {
     creditsUsed: 2,
     id: crypto.randomUUID(),
   };
+}
+
+function defaultDeepseekResults(): unknown[] {
+  return [
+    {
+      title: "DeepSeek mock",
+      url: "https://example.com/deepseek",
+      snippet: "A DeepSeek search result",
+      summary: "Summary",
+      content: "Content",
+      site_name: "Example",
+      date: "2026-01-01T00:00:00Z",
+      rerank_score: 2.4,
+    },
+  ];
+}
+
+function defaultSerapiResults(): unknown[] {
+  return [
+    {
+      position: 1,
+      title: "SerpApi mock",
+      link: "https://example.com/serapi",
+      snippet: "A SerpApi search result",
+      source: "Example",
+      date: "2026-02-01T00:00:00Z",
+      displayed_link: "example.com",
+    },
+    {
+      position: 2,
+      title: "SerpApi undated",
+      link: "https://example.com/serapi-2",
+      snippet: "A second SerpApi result",
+      source: "Example 2",
+      displayed_link: "example.com/serapi-2",
+    },
+    {
+      position: 3,
+      title: "SerpApi missing link",
+      snippet: "Dropped because it has no link",
+    },
+    {
+      position: 4,
+      title: "SerpApi third",
+      link: "https://example.com/serapi-3",
+      snippet: "A third SerpApi result",
+      source: "Example 3",
+      displayed_link: "example.com/serapi-3",
+    },
+  ];
+}
+
+function defaultGenericResults(): unknown[] {
+  return [
+    {
+      title: "Generic mock",
+      url: "https://example.com/generic",
+      content: "A generic search result",
+    },
+  ];
 }
 
 function defaultExaResults(): unknown[] {
@@ -416,12 +482,15 @@ export function startMockUpstream(port = 0): MockUpstream {
     exaTeamMode: "ok" as ExaMode,
     exaCostTotal: 0.007 as number | null,
     exaResults: defaultExaResults(),
+    deepseekResults: defaultDeepseekResults(),
+    serapiResults: defaultSerapiResults(),
     tavilySearchMode: "ok" as TavilySearchMode,
     tavilyUsageMode: "ok" as TavilyUsageMode,
     tavilyCreditsRemaining: 1_000,
     tavilyPlanCredits: 5_000,
     tavilySearchCredits: null as number | null,
     tavilyResults: defaultTavilyResults(),
+    genericResults: defaultGenericResults(),
     creditsRemaining: 1_000,
   };
 
@@ -485,20 +554,7 @@ export function startMockUpstream(port = 0): MockUpstream {
 
       if (url.pathname === "/v1/tools/search") {
         if (state.mode !== "ok") return failureResponse(state.mode);
-        return Response.json({
-          results: [
-            {
-              title: "DeepSeek mock",
-              url: "https://example.com/deepseek",
-              snippet: "A DeepSeek search result",
-              summary: "Summary",
-              content: "Content",
-              site_name: "Example",
-              date: "2026-01-01T00:00:00Z",
-              rerank_score: 2.4,
-            },
-          ],
-        });
+        return Response.json({ results: state.deepseekResults });
       }
 
       if (url.pathname === "/console/api/websearch") {
@@ -596,38 +652,7 @@ export function startMockUpstream(port = 0): MockUpstream {
             num: url.searchParams.get("num"),
             api_key: apiKey,
           },
-          organic_results: [
-            {
-              position: 1,
-              title: "SerpApi mock",
-              link: "https://example.com/serapi",
-              snippet: "A SerpApi search result",
-              source: "Example",
-              date: "2026-02-01T00:00:00Z",
-              displayed_link: "example.com",
-            },
-            {
-              position: 2,
-              title: "SerpApi undated",
-              link: "https://example.com/serapi-2",
-              snippet: "A second SerpApi result",
-              source: "Example 2",
-              displayed_link: "example.com/serapi-2",
-            },
-            {
-              position: 3,
-              title: "SerpApi missing link",
-              snippet: "Dropped because it has no link",
-            },
-            {
-              position: 4,
-              title: "SerpApi third",
-              link: "https://example.com/serapi-3",
-              snippet: "A third SerpApi result",
-              source: "Example 3",
-              displayed_link: "example.com/serapi-3",
-            },
-          ],
+          organic_results: state.serapiResults,
         });
       }
 
@@ -756,13 +781,7 @@ export function startMockUpstream(port = 0): MockUpstream {
       if (url.pathname === "/search") {
         if (state.mode !== "ok") return failureResponse(state.mode);
         return Response.json({
-          results: [
-            {
-              title: "Generic mock",
-              url: "https://example.com/generic",
-              content: "A generic search result",
-            },
-          ],
+          results: state.genericResults,
           usage: { credits: 1 },
         });
       }
@@ -892,6 +911,18 @@ export function startMockUpstream(port = 0): MockUpstream {
     set exaResults(value: unknown[]) {
       state.exaResults = value;
     },
+    get deepseekResults() {
+      return state.deepseekResults;
+    },
+    set deepseekResults(value: unknown[]) {
+      state.deepseekResults = value;
+    },
+    get serapiResults() {
+      return state.serapiResults;
+    },
+    set serapiResults(value: unknown[]) {
+      state.serapiResults = value;
+    },
     get tavilySearchMode() {
       return state.tavilySearchMode;
     },
@@ -927,6 +958,12 @@ export function startMockUpstream(port = 0): MockUpstream {
     },
     set tavilyResults(value: unknown[]) {
       state.tavilyResults = value;
+    },
+    get genericResults() {
+      return state.genericResults;
+    },
+    set genericResults(value: unknown[]) {
+      state.genericResults = value;
     },
     get creditsRemaining() {
       return state.creditsRemaining;
@@ -971,6 +1008,12 @@ export function startMockUpstream(port = 0): MockUpstream {
     setExaResults: (results) => {
       state.exaResults = results;
     },
+    setDeepseekResults: (results) => {
+      state.deepseekResults = results;
+    },
+    setSerapiResults: (results) => {
+      state.serapiResults = results;
+    },
     setTavilySearchMode: (mode) => {
       state.tavilySearchMode = mode;
     },
@@ -986,6 +1029,9 @@ export function startMockUpstream(port = 0): MockUpstream {
     },
     setTavilyResults: (results) => {
       state.tavilyResults = results;
+    },
+    setGenericResults: (results) => {
+      state.genericResults = results;
     },
     setCredits: (credits) => {
       state.creditsRemaining = credits;

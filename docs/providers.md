@@ -12,7 +12,7 @@ The adapter registry is the only place that knows about provider-specific HTTP s
 |---|---|
 | `src/providers/types.ts` | `ProviderAdapter`, `AdapterMetadata`, `AdapterExecution`, `AdapterPreset` contracts. |
 | `src/providers/registry.ts` | Maps `ProviderType` to adapter instances and exposes metadata to the UI. |
-| `src/providers/shared.ts` | Shared search-body parsing, status classification, timed fetch, error hints. |
+| `src/providers/shared.ts` | Shared search-body parsing, stable result sorting, status classification, timed fetch, error hints. |
 | `src/providers/firecrawl.ts` | Firecrawl passthrough, `/api/search` bridge, readiness/credit probes. |
 | `src/providers/deepseek.ts` | DeepSeek `/v1/tools/search` adapter. |
 | `src/providers/opencode.ts` | OpenCode Console `/console/api/websearch` adapter. |
@@ -71,6 +71,18 @@ Create/update payloads accept `id`, `name`, `type`, `baseUrl`, `apiKey`, `priori
 
 `proxy` covers unrecognized `/v1/*` or `/v2/*` paths such as `/v1/team/credit-usage`. Only Firecrawl supports it. A request for an operation no enabled provider supports returns `501` with a message naming the operation.
 
+### Result ordering
+
+Non-Firecrawl adapters enforce provider-side best-first ordering during normalization, before slicing results to the request limit:
+
+- Scored providers sort by score descending, where higher is better: DeepSeek `rerank_score`, Exa `score`, Tavily `score`, and the generic adapter's configured `score` field.
+- SerpApi has no score and sorts by upstream `organic_results[].position` ascending, where `1` is best.
+- OpenCode has no score or position metric and preserves upstream order.
+- Firecrawl v1/v2 passthrough is not normalized, reordered, or renumbered.
+- Items missing the metric come after items that have one and preserve their original relative order. Ties also preserve original relative order.
+- `sortByMetric()` in `src/providers/shared.ts` returns a new sorted array and breaks ties by original index.
+- `buildFirecrawlSearchResponse()` assigns `position` after adapters return ordered results, so normalized responses are numbered `1..n` in the enforced order.
+
 ### Firecrawl
 
 ```json
@@ -87,7 +99,7 @@ Create/update payloads accept `id`, `name`, `type`, `baseUrl`, `apiKey`, `priori
 - Firecrawl providers with an API key in `auto`/`credit` mode are probed on the normal health interval even while healthy, so their credit snapshot stays current without enabling `routing.probeHealthy` for every provider type.
 - Auth is `Authorization: Bearer <key>` when a key is set. Omit the key for self-hosted instances with `USE_DB_AUTHENTICATION=false` and for Firecrawl keyless endpoints.
 - Base URL: `https://api.firecrawl.dev` for Cloud, `http://localhost:3002` for the official self-host quickstart. Do not include `/v1` or `/v2`.
-- Passthrough preserves the upstream status, body, and content type. v1 and v2 shapes are not translated.
+- Passthrough preserves the upstream status, body, content type, and result order. v1 and v2 shapes are not translated or reordered.
 - Successful routed responses are logged with credits extracted from the JSON body when present, such as `creditsUsed` on `/v2/search`; `costUsd` remains `null`. Probes are not request-logged.
 
 ### DeepSeek
@@ -103,6 +115,7 @@ Create/update payloads accept `id`, `name`, `type`, `baseUrl`, `apiKey`, `priori
 - Calls `POST https://api.deepseek.com/v1/tools/search` with `Authorization: Bearer <key>`.
 - Request body: `{ query, count: limit, need_content }`, plus `ori_question`/`localization` when supplied by the caller.
 - Response fields map to: `url`, `title`, `description` (`snippet` or `summary`), `content` (`content` or `summary`), `siteName`, `publishedAt`, `score` (`rerank_score`).
+- Results are sorted by `rerank_score` descending before slicing to the request limit. Items without a numeric `rerank_score` come last in upstream order.
 - `probeMode`: `"search"` (default) issues a one-result search; `"models"` uses `GET /models` for a cheaper auth/liveness check.
 - DeepSeek bills successful search requests. Probes are not free and are not written to `proxy_logs`.
 - Successful routed searches set `costUsd: 0.00075` as a fixed estimate for logs and analytics; DeepSeek responses do not report provider credits.
@@ -123,7 +136,7 @@ Create/update payloads accept `id`, `name`, `type`, `baseUrl`, `apiKey`, `priori
 - Request body: `{ query, providerID }`. `providerID` defaults to `opencode`; other values are rejected upstream with `400`.
 - Optional `orgId` is sent as `x-org-id` for keys that can access more than one workspace.
 - Response fields map to: `url`, `title`, `content` (emitted as `markdown`), and `publishedAt` (`time.published`, epoch milliseconds converted to ISO 8601). `description` is left empty so the page text is not duplicated.
-- Returns at most eight results; larger `limit` values are clamped to eight.
+- Preserves upstream order and returns at most eight results; larger `limit` values are clamped to eight. The adapter has no score or position metric to sort on.
 - Error bodies use `{"_tag":"Unauthorized"}` or `{"_tag":"BadRequest"}`; the adapter reports them as `OpenCode returned <status> (<tag>)`.
 - Enable **Hosted Web Search** for the workspace in OpenCode Console first. Each successful search costs $0.01.
 - Successful routed searches set `costUsd: 0.01` as a fixed estimate for logs and analytics; OpenCode responses do not report provider credits.
@@ -165,7 +178,7 @@ The probe also reads two Console endpoints for money:
 - Calls `GET <baseUrl><searchPath>` (default `/search.json`) with `api_key` when a key is set, `engine` (default `google`), `q`, and `num` equal to the request limit. Optional config params `location`, `gl`, `hl`, `googleDomain` (`google_domain`), `safe`, `device`, and `noCache` (`no_cache`) are sent when set.
 - Caller overflow fields from the request body for `engine`, `location`, `gl`, `hl`, `google_domain`, `safe`, `tbs`, `device`, `start`, and `no_cache` are forwarded when scalar. They cannot override `api_key`, `q`, or `num`.
 - Validation requires an http(s) base URL, paths that start with `/`, and `probeMode` set to `"account"` or `"search"`.
-- Response mapping: `organic_results` items map `link` to `url`, `title` to `title`, `snippet` to `description`, `source` to `siteName`, and `date` to `publishedAt`. Items without `link` are dropped and results are sliced to the request limit. Result metadata includes `position`, `source`, and `displayedLink`, and the raw payload is returned with `api_key` redacted.
+- Response mapping: `organic_results` items map `link` to `url`, `title` to `title`, `snippet` to `description`, `source` to `siteName`, and `date` to `publishedAt`. Items without `link` are dropped, then remaining results are sorted by numeric `position` ascending (missing positions after positioned results in upstream order) and sliced to the request limit. Result metadata keeps the upstream `position`, `source`, and `displayedLink`, and the raw payload is returned with `api_key` redacted.
 - Successful routed searches record `creditsUsed: 1` in `proxy_logs` and in v2 or `/api/search` envelopes.
 - A `search_metadata.status` of `"Error"` returns a `502` failure. A `429` whose body says searches ran out classifies as `quota` instead of `rate_limit`. Invalid JSON classifies as `invalid_response`. A `Success` response with empty `organic_results` is a successful empty result.
 - Default probe: `probeMode: "account"` calls `GET <baseUrl><accountPath>` (default `/account`) with only `api_key`. This endpoint is free and does not consume searches. It reads `plan_searches_left` with fallback to `total_searches_left` as remaining searches, `searches_per_month` as plan credits, and `plan_renewal_date` as the period end. A remaining balance of `0` or less is a `quota` probe failure that still returns `credits` and disables the provider on that probe. Healthy providers refresh credits on the normal health interval.
@@ -191,7 +204,7 @@ The probe also reads two Console endpoints for money:
 - Request body: `{ query, numResults: limit, type, contents }`. `type` defaults to `auto` and `contents` defaults to `{"text": true}`. Optional config `category`, `includeDomains`, and `excludeDomains` are sent when set.
 - Caller overflow fields from the request body for `type`, `category`, `includeDomains`, `excludeDomains`, `startPublishedDate`, `endPublishedDate`, `userLocation`, and `moderation` are forwarded when valid, and `contents` is forwarded when it is an object. These override config values. `api_key`/auth fields, `stream`, and `outputSchema` are never forwarded.
 - Validation requires an http(s) base URL, paths that start with `/`, a `probeMode` of `"team"` or `"search"`, string arrays for domain filters, and an object for `contents`.
-- Response mapping: `results` must be an array. Each item maps `url` to `url`, `title` to `title`, `text` to content, `publishedDate` to `publishedAt`, and numeric `score` when present. `description` uses `summary` when it is a string, otherwise the first `highlights` string, otherwise the serializer falls back to content. Metadata includes `author`, `id`, `favicon`, and `image` when present. Items without `url` are dropped and results are sliced to the request limit.
+- Response mapping: `results` must be an array. Each item maps `url` to `url`, `title` to `title`, `text` to content, `publishedDate` to `publishedAt`, and numeric `score` when present. `description` uses `summary` when it is a string, otherwise the first `highlights` string, otherwise the serializer falls back to content. Metadata includes `author`, `id`, `favicon`, and `image` when present. Items without `url` are dropped, then results are sorted by numeric `score` descending when present and sliced to the request limit. Unscored items follow scored items in upstream order, ties preserve upstream order, and when no scores are present upstream order is preserved.
 - `costDollars.total` is extracted as a finite number and recorded as `costUsd` on the request log and analytics when present. No fixed cost or `creditsUsed` is invented when Exa does not return one. Raw payloads and errors redact the API key.
 - Non-2xx responses parse Exa error bodies (`requestId`, `error`, `tag`) and include the tag in messages such as `Exa returned 401 (INVALID_API_KEY): ...`. `402` classifies as `quota`, `401` as `auth`, `429` as `rate_limit`, `5xx` as `server`, and invalid JSON or missing `results` as `invalid_response`.
 - Default probe: `probeMode: "team"` calls `GET <baseUrl><teamPath>` (default `/websets/v0/teams/me`) with `x-api-key` and expects a JSON object. It does not consume search credits. A `403` or `404` falls back to the lite search probe. Other failures classify normally, and the key is redacted in the probe body and error.
@@ -220,7 +233,7 @@ The probe also reads two Console endpoints for money:
 - Request body: `{ query, max_results, search_depth, include_usage }`, plus configured `topic`, `include_answer`, `include_raw_content`, `include_images`, `include_domains`, and `exclude_domains` when set. `max_results` is the request limit clamped to `1..20`. `search_depth` defaults to `basic`; `include_usage` defaults to `true` so responses report `usage.credits`.
 - Caller overflow fields from the request body for the documented snake_case params `search_depth`, `topic`, `max_results` (clamped to `1..20`), `include_answer`, `include_raw_content`, `include_images`, `include_image_descriptions`, `include_domains`, `exclude_domains`, `include_domains_mode`, `time_range`, `start_date`, `end_date`, `country`, `chunks_per_source`, `include_published_date`, `filter_by_published_date`, `max_age_hours`, `language`, `filter_by_language`, `include_favicon`, `auto_parameters`, `exact_match`, `include_usage`, and `safe_search` are forwarded when valid. Scalar values and string arrays are accepted per field. Auth fields, arbitrary keys, and query overrides are ignored.
 - Validation requires an http(s) base URL, paths that start with `/`, `probeMode` set to `"usage"` or `"search"`, `searchDepth` in `basic`/`advanced`/`fast`/`ultra-fast`, `topic` in `general`/`news`/`finance`, boolean or allowed string values for `includeAnswer` and `includeRawContent`, booleans for `includeImages` and `includeUsage`, and arrays of strings for `includeDomains` and `excludeDomains`.
-- Response mapping: `results` must be an array. Each item requires `url`; items without one are dropped and results are sliced to the request limit. `title` maps to `title`, `content` maps to both `content` and `description` (Tavily has no separate description), string `raw_content` maps to `markdown`, `published_date` maps to `publishedAt`, and numeric `score` maps to `score`. Metadata includes `id` and `favicon` when present.
+- Response mapping: `results` must be an array. Each item requires `url`; items without one are dropped. `title` maps to `title`, `content` maps to both `content` and `description` (Tavily has no separate description), string `raw_content` maps to `markdown`, `published_date` maps to `publishedAt`, and numeric `score` maps to `score`. Metadata includes `id` and `favicon` when present. Results are sorted by numeric `score` descending before slicing to the request limit, with unscored items after scored items in upstream order and stable ties.
 - `usage.credits` is recorded as `creditsUsed` on the search response, adapter execution, and request log when it is a finite number. `costUsd` stays `null`; Tavily has no response-derived currency total.
 - Non-2xx responses parse `detail` objects (`detail.error`), `detail` strings, `422` `detail` arrays of validation objects (`msg` fields), and top-level `error` or `message` fallbacks. Errors include status and text such as `Tavily returned 422: ...`. `401` classifies as `auth`, `402` as `quota`, `429` as `rate_limit`, `432` and `433` as `quota`, `434` as `rate_limit` (capacity), `5xx` as `server`, and other `4xx` as `client`. Invalid JSON or missing `results` returns `502` `invalid_response`. Upstream error bodies are sanitized and the API key is redacted from bodies, errors, and raw payloads.
 - Successful routed searches consume Tavily credits: basic, fast, and ultra-fast searches use 1 credit, and advanced searches use 2.
@@ -280,9 +293,9 @@ The probe also reads two Console endpoints for money:
 | `body` | POST template. `{{query}}` and `{{limit}}` are substituted; exact `{{limit}}` becomes a number. |
 | `headers` | Extra request headers. |
 | `resultsPath` | Dot path to the results array; default `results`. |
-| `fields` | Dot paths for `title`, `url`, `description`, `content`, `markdown`, `siteName`, `publishedAt`, `score`. |
+| `fields` | Dot paths for `title`, `url`, `description`, `content`, `markdown`, `siteName`, `publishedAt`, `score`. Numeric `score` values are assumed higher-is-better. |
 
-The URL field is required per result; items without one are dropped. Arrays in content fields are joined with blank lines.
+The URL field is required per result; items without one are dropped. When the configured `score` field maps to a finite number, results are sorted by it descending before slicing to the request limit. Non-numeric or missing scores come last in upstream order, and ties preserve upstream order. Arrays in content fields are joined with blank lines.
 
 If the upstream JSON contains `creditsUsed`, `credits_used`, `usage.credits`, `usage.creditsUsed`, `data.creditsUsed`, or `data.credits_used`, the adapter records it as `creditsUsed` on the search response and request log. `costUsd` remains `null` for generic providers.
 
@@ -361,6 +374,7 @@ interface ProviderAdapter {
 ```
 
 - `execute()` may return a raw upstream `Response` (Firecrawl passthrough) or a normalized `searchResponse` for the router to serialize into v1/v2.
+- Normalize and order search results best-first before slicing to the request limit. Use `sortByMetric()` from `src/providers/shared.ts` for stable metric ordering; the serializer assigns `position` from the final order.
 - `AdapterExecution.creditsUsed` and `AdapterExecution.costUsd` carry optional usage metadata for a successful routed request. The router records them on the `proxy_logs` row; if `creditsUsed` is absent it falls back to extracting a non-negative count from the final JSON response body (`creditsUsed`, `credits_used`, `usage.credits`, `usage.creditsUsed`, `data.creditsUsed`, `data.credits_used`).
 - DeepSeek and OpenCode set `costUsd` on successful routed searches (`0.00075` and `0.01` USD) and do not report provider credits; the normalized v2 envelope emits `creditsUsed: 0`, which the router's body fallback logs for v2 and `/api/search` requests. Exa sets `costUsd` from response `costDollars.total` when present and does not set `creditsUsed` unless Exa returns one. Tavily sets `creditsUsed` from `usage.credits` when present and never invents `costUsd`. The generic adapter extracts `creditsUsed` from its upstream payload. Failed executions log usage as `null`.
 - `probe()` must consume its response body and return `failureKind` so the health state machine can classify auth, quota, rate-limit, server, and network failures.

@@ -12,6 +12,7 @@ import {
   hintForStatus,
   jsonResponse,
   searchRequestFromBody,
+  sortByMetric,
   statusFailureKind,
   timedFetch,
   upstreamFailure,
@@ -207,9 +208,8 @@ function normalizeResults(payload: Record<string, unknown>, limit: number): Sear
           : undefined,
       metadata,
     });
-    if (results.length >= limit) break;
   }
-  return results.slice(0, limit);
+  return sortByMetric(results, (item) => item.score, "desc").slice(0, limit);
 }
 
 function costFromPayload(payload: Record<string, unknown>): number | null {

@@ -15,15 +15,15 @@ Every layer uses an isolated data directory. No test reads or writes `data/` in 
 | File | Purpose |
 |---|---|
 | `tests/helpers/runtime.ts` | `createTestContext()`: temp dir, runtime, app, cleanup; `request()`, `json()`, `cookieFrom()`. |
-| `tests/helpers/upstream.ts` | `startMockUpstream(port?)`: Bun server returning Firecrawl v1/v2, DeepSeek, OpenCode (search, usage, billing), generic, health, and usage shapes; mutable failure modes. |
+| `tests/helpers/upstream.ts` | `startMockUpstream(port?)`: Bun server returning Firecrawl v1/v2, DeepSeek, OpenCode (search, usage, billing), SerpApi (`/search.json`, `/account`), generic, health, and usage shapes; mutable failure modes. |
 | `tests/unit/*.test.ts` | Crypto, settings, router selection, keys (including scope updates), auth, logger. |
 | `tests/integration/routing.test.ts` | Priority, failover, auto-disable, recovery, last resort, manual disable, client errors, quota. |
-| `tests/integration/adapters.test.ts` | Firecrawl v1/v2, DeepSeek, OpenCode (search, billing, free probe), generic GET/POST, Tavily preset, unsupported operation, invalid JSON, usage/cost log fields. |
+| `tests/integration/adapters.test.ts` | Firecrawl v1/v2, DeepSeek, OpenCode (search, billing, free probe), SerpApi (search, limits, free account probe, quota, redaction, error status), generic GET/POST, Tavily preset, unsupported operation, invalid JSON, usage/cost log fields. |
 | `tests/integration/auth-api.test.ts` | Auth disabled/open, auth enable, key requirement, scopes, scope updates and ownership, revoke, login/logout, non-admin restrictions, setup guard. |
 | `tests/integration/providers-api.test.ts` | Provider CRUD, secret masking/clearing, validation, duplicate IDs, reorder, test, delete, metadata. |
 | `tests/integration/settings-logs-api.test.ts` | Settings validation/persistence/reset, log capture/redaction, filters, pagination bounds, credits/cost and joined key metadata, timeseries cap, health endpoint. |
 | `tests/integration/analytics-api.test.ts` | Analytics aggregates, breakdowns, zero-filled series, filters, date/bucket validation, anonymous rows, auth requirement. |
-| `tests/integration/health.test.ts` | Probe failure/recovery, Firecrawl credit exhaustion and refresh, OpenCode quota recovery guard, no re-probe of healthy providers, manual test on disabled provider, DeepSeek probe. |
+| `tests/integration/health.test.ts` | Probe failure/recovery, Firecrawl credit exhaustion and refresh, SerpApi account credit refresh, OpenCode quota recovery guard, no re-probe of healthy providers, manual test on disabled provider, DeepSeek probe. |
 | `tests/integration/ratelimit.test.ts` | Per-key sliding window, headers, reset, disabled behavior. |
 | `tests/integration/migration.test.ts` | Legacy `endpoints.json`/`settings.json`, encrypted keys, old `proxy.db` copy, legacy `fr_` key. |
 | `tests/e2e/server.ts` | Builds `.e2e-data`, seeds three providers, starts mock on 4311 and app on 4310. |
@@ -90,7 +90,7 @@ return { dir, runtime, app, close };
 | `timeout` | Waits 2 seconds; tests set a short request timeout |
 | `invalid` | 200 with HTML, triggering `invalid_response` |
 
-The mock credit endpoint returns `data.remainingCredits` from a mutable balance plus fixed plan and billing-period metadata. Integration tests call `upstream.setCredits(0)` to reproduce Firecrawl's real exhausted-credit behavior: HTTP 200 with a zero balance, which the credit probe must treat as a quota failure that disables the provider on the first probe even with the default `failureThreshold` of 3. Out-of-process E2E runs change the balance over HTTP with `POST http://127.0.0.1:4311/__mock/credits` and `{ "remaining": n }`; the spec sets it to zero, checks the probe dialog and the provider row, then restores `1000` and re-probes so later tests start healthy. The E2E seed gives both Firecrawl providers an API key and `auto` probe mode so the credit badge is exercised in the browser. The mock also exposes `setOpencodeSearchMode()` so tests can fail the paid OpenCode search endpoint while its usage summary and billing endpoints stay healthy.
+The mock credit endpoint returns `data.remainingCredits` from a mutable balance plus fixed plan and billing-period metadata. Integration tests call `upstream.setCredits(0)` to reproduce Firecrawl's real exhausted-credit behavior: HTTP 200 with a zero balance, which the credit probe must treat as a quota failure that disables the provider on the first probe even with the default `failureThreshold` of 3. Out-of-process E2E runs change the balance over HTTP with `POST http://127.0.0.1:4311/__mock/credits` and `{ "remaining": n }`; the spec sets it to zero, checks the probe dialog and the provider row, then restores `1000` and re-probes so later tests start healthy. The E2E seed gives both Firecrawl providers an API key and `auto` probe mode so the credit badge is exercised in the browser. The mock also exposes `setOpencodeSearchMode()` so tests can fail the paid OpenCode search endpoint while its usage summary and billing endpoints stay healthy. SerpApi handlers cover `/search.json` and `/account` with `setSerapiSearchMode()` and `setSerapiAccountMode()`, including 429 out-of-searches responses, error-status payloads, fallback account fields, and configurable account credits through `setSerapiCredits()`. The mock echoes the `api_key` in SerpApi responses so tests verify redaction.
 
 ### Analytics and key scope coverage
 
@@ -137,7 +137,7 @@ Do not store a live key in the repository. Provider keys belong in the encrypted
 - Real provider outages, rate limits, or billing changes.
 - CORS, reverse-proxy TLS termination, or login brute-force protection.
 - Firecrawl crawl/extract/batch status polling beyond passthrough shape.
-- DeepSeek live behavior; its adapter is tested against mock shapes from public docs.
+- DeepSeek and SerpApi live behavior; their adapters are tested against mock shapes from public docs.
 - Load/concurrency testing of SQLite under sustained traffic.
 
 ## Gotchas & invariants

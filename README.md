@@ -5,7 +5,7 @@
 <strong>One endpoint for every search provider. Priority first. Failover by default.</strong>
 
 <p>
-  A self-hosted gateway for Firecrawl, DeepSeek, OpenCode Web Search, and a broad library of search APIs.
+  A self-hosted gateway for Firecrawl, DeepSeek, OpenCode Web Search, SerpApi, and a broad library of search APIs.
   It routes to the highest-priority healthy provider, disables broken upstreams,
   probes them on a schedule, and brings them back automatically.
 </p>
@@ -75,7 +75,7 @@ Web Search Router puts one stable endpoint in front of all of them:
 | **Usage analytics** | Per-key credits and spend, request splits by operation and provider, per-user usage when auth is enabled, a calendar date range with 7D/30D/90D presets, and a stacked per-key trend chart. |
 | **Health state machine** | `unknown` → `healthy` / `unhealthy`, with configurable failure thresholds, scheduled probes, automatic recovery, and manual tests. |
 | **Firecrawl passthrough** | Search, scrape, crawl, map, extract, batch scrape, and unknown `/v1`/`/v2` paths pass through with the upstream status and body intact. |
-| **Provider presets** | Firecrawl, DeepSeek, OpenCode Web Search, Tavily, Brave, SearXNG, Exa, Serper, DuckDuckGo, Google CSE, SerpAPI, SearchApi, ScrapingDog, ValueSERP, Zenserp, Kagi, You.com, NewsAPI, GNews, Hacker News, GitHub, Stack Exchange, Reddit, Crossref, Semantic Scholar, and Google Books. |
+| **Provider types and presets** | Firecrawl, DeepSeek, OpenCode Web Search, SerpApi, Tavily, Brave, SearXNG, Exa, Serper, DuckDuckGo, Google CSE, SerpAPI preset, SearchApi, ScrapingDog, ValueSERP, Zenserp, Kagi, You.com, NewsAPI, GNews, Hacker News, GitHub, Stack Exchange, Reddit, Crossref, Semantic Scholar, and Google Books. |
 | **Operator-first UI** | Dark and light themes, keyboard navigation, real error states, mobile layout, and a command palette. |
 | **Safe defaults** | Authentication is off on first run. Enabling it requires an admin account; proxy traffic then requires a router API key. |
 
@@ -149,6 +149,7 @@ curl -X POST http://localhost:8123/v2/search \
 | `firecrawl` | Firecrawl Cloud or self-hosted | search, scrape, crawl, map, extract, batch scrape, passthrough |
 | `deepseek` | `https://api.deepseek.com` | search |
 | `opencode` | `https://opencode.ai` | search |
+| `serapi` | `https://serpapi.com` | search |
 | `generic` | Any JSON search API | search, with broad presets and custom result mapping |
 
 The generic adapter covers web search, news, research, and developer APIs. Presets
@@ -156,7 +157,10 @@ are starting points: each one is editable JSON, and provider-specific limits,
 billing, and response shapes are documented in [docs/providers.md](docs/providers.md).
 
 OpenCode providers also show workspace spend from the Console usage summary; the
-credit balance appears when the key has Billing read permission.
+credit balance appears when the key has Billing read permission. SerpApi providers
+use the free `/account` probe by default to show remaining plan searches; setting
+`probeMode` to `search` probes through a one-result search instead and can consume
+one search.
 
 Firecrawl keys and provider secrets are entered in the dashboard and encrypted with
 `data/master.key`. Back up the entire data directory; without `master.key`, saved

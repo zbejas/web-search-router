@@ -19,6 +19,12 @@ const DEFAULT_CONFIG: Record<ProviderType, Record<string, unknown>> = {
     probeMode: "usage",
     usageRange: "30d",
   },
+  serapi: {
+    searchPath: "/search.json",
+    accountPath: "/account",
+    engine: "google",
+    probeMode: "account",
+  },
   generic: {},
 };
 

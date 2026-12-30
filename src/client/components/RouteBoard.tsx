@@ -149,7 +149,8 @@ export function RouteBoard({
                       {truncate(provider.lastError, 120)}
                     </p>
                   ) : null}
-                  {provider.type === "firecrawl" && provider.creditsPeriodEnd ? (
+                  {(provider.type === "firecrawl" || provider.type === "serapi") &&
+                  provider.creditsPeriodEnd ? (
                     <p className="mt-0.5 flex items-center gap-1.5 text-[10px] text-warn">
                       <CalendarClock size={10} />
                       Credits reset {formatDate(provider.creditsPeriodEnd)}

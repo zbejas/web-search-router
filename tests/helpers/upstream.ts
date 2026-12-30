@@ -8,6 +8,19 @@ export type MockMode =
   | "timeout"
   | "invalid";
 
+export type SerapiSearchMode =
+  | MockMode
+  | "fail429OutOfSearches"
+  | "errorStatus"
+  | "empty"
+  | "unexpected";
+
+export type SerapiAccountMode =
+  | MockMode
+  | "fail429OutOfSearches"
+  | "fallback"
+  | "unexpected";
+
 export interface CapturedRequest {
   method: string;
   path: string;
@@ -23,12 +36,19 @@ export interface MockUpstream {
   billingAccess: "ok" | "forbidden";
   usageAccess: "ok" | "forbidden";
   opencodeSearchMode: MockMode;
+  serapiSearchMode: SerapiSearchMode;
+  serapiAccountMode: SerapiAccountMode;
+  serapiCreditsRemaining: number;
+  serapiPlanCredits: number;
   creditsRemaining: number;
   setMode: (mode: MockMode) => void;
   setHealthMode: (mode: "ok" | "fail") => void;
   setBillingAccess: (mode: "ok" | "forbidden") => void;
   setUsageAccess: (mode: "ok" | "forbidden") => void;
   setOpencodeSearchMode: (mode: MockMode) => void;
+  setSerapiSearchMode: (mode: SerapiSearchMode) => void;
+  setSerapiAccountMode: (mode: SerapiAccountMode) => void;
+  setSerapiCredits: (remaining: number, plan?: number) => void;
   setCredits: (credits: number) => void;
   close: () => void;
 }
@@ -56,6 +76,11 @@ export function startMockUpstream(port = 0): MockUpstream {
     billingAccess: "ok" as "ok" | "forbidden",
     usageAccess: "ok" as "ok" | "forbidden",
     opencodeSearchMode: "ok" as MockMode,
+    serapiSearchMode: "ok" as SerapiSearchMode,
+    serapiAccountMode: "ok" as SerapiAccountMode,
+    serapiCreditsRemaining: 1_000,
+    serapiPlanCredits: 5_000,
+    serapiRenewalDate: "2027-01-15T00:00:00.000Z",
     creditsRemaining: 1_000,
   };
 
@@ -152,6 +177,114 @@ export function startMockUpstream(port = 0): MockUpstream {
               url: "https://example.com/opencode-undated",
               content: "A second OpenCode result",
               time: {},
+            },
+          ],
+        });
+      }
+
+      if (url.pathname === "/account") {
+        const apiKey = url.searchParams.get("api_key");
+        const mode = state.mode !== "ok" ? state.mode : state.serapiAccountMode;
+        if (mode === "fail429OutOfSearches") {
+          return Response.json(
+            { error: "Your account has run out of searches.", api_key: apiKey },
+            { status: 429, headers: { "retry-after": "30" } },
+          );
+        }
+        if (mode === "unexpected") {
+          return Response.json({ account_email: "mock@example.com" });
+        }
+        if (mode === "fallback") {
+          return Response.json({
+            account_email: "mock@example.com",
+            plan_name: "Developer",
+            total_searches_left: state.serapiCreditsRemaining,
+            searches_per_month: state.serapiPlanCredits,
+            plan_renewal_date: state.serapiRenewalDate,
+            api_key: apiKey,
+          });
+        }
+        if (mode === "fail401") {
+          return Response.json(
+            { error: "Invalid API key", api_key: apiKey },
+            { status: 401 },
+          );
+        }
+        if (mode !== "ok") return failureResponse(mode);
+        return Response.json({
+          account_email: "mock@example.com",
+          plan_name: "Developer",
+          plan_searches_left: state.serapiCreditsRemaining,
+          total_searches_left: state.serapiCreditsRemaining,
+          searches_per_month: state.serapiPlanCredits,
+          plan_renewal_date: state.serapiRenewalDate,
+          api_key: apiKey,
+        });
+      }
+
+      if (url.pathname === "/search.json") {
+        const apiKey = url.searchParams.get("api_key");
+        const mode = state.mode !== "ok" ? state.mode : state.serapiSearchMode;
+        if (mode === "fail429OutOfSearches") {
+          return Response.json(
+            { error: "Your account has run out of searches.", api_key: apiKey },
+            { status: 429, headers: { "retry-after": "30" } },
+          );
+        }
+        if (mode === "errorStatus") {
+          return Response.json({
+            search_metadata: { status: "Error" },
+            error: "SerpApi mock error",
+          });
+        }
+        if (mode === "empty") {
+          return Response.json({
+            search_metadata: { status: "Success" },
+            organic_results: [],
+          });
+        }
+        if (mode === "unexpected") {
+          return Response.json({ search_metadata: { status: "Success" } });
+        }
+        if (mode !== "ok") return failureResponse(mode);
+        return Response.json({
+          search_metadata: { id: "mock-search", status: "Success" },
+          search_parameters: {
+            engine: url.searchParams.get("engine"),
+            q: url.searchParams.get("q"),
+            num: url.searchParams.get("num"),
+            api_key: apiKey,
+          },
+          organic_results: [
+            {
+              position: 1,
+              title: "SerpApi mock",
+              link: "https://example.com/serapi",
+              snippet: "A SerpApi search result",
+              source: "Example",
+              date: "2026-02-01T00:00:00Z",
+              displayed_link: "example.com",
+            },
+            {
+              position: 2,
+              title: "SerpApi undated",
+              link: "https://example.com/serapi-2",
+              snippet: "A second SerpApi result",
+              source: "Example 2",
+              displayed_link: "example.com/serapi-2",
+            },
+            {
+              position: 3,
+              title: "SerpApi missing link",
+              snippet: "Dropped because it has no link",
+            },
+            {
+              position: 4,
+              title: "SerpApi third",
+              link: "https://example.com/serapi-3",
+              snippet: "A third SerpApi result",
+              source: "Example 3",
+              displayed_link: "example.com/serapi-3",
             },
           ],
         });
@@ -288,6 +421,30 @@ export function startMockUpstream(port = 0): MockUpstream {
     set opencodeSearchMode(value: MockMode) {
       state.opencodeSearchMode = value;
     },
+    get serapiSearchMode() {
+      return state.serapiSearchMode;
+    },
+    set serapiSearchMode(value: SerapiSearchMode) {
+      state.serapiSearchMode = value;
+    },
+    get serapiAccountMode() {
+      return state.serapiAccountMode;
+    },
+    set serapiAccountMode(value: SerapiAccountMode) {
+      state.serapiAccountMode = value;
+    },
+    get serapiCreditsRemaining() {
+      return state.serapiCreditsRemaining;
+    },
+    set serapiCreditsRemaining(value: number) {
+      state.serapiCreditsRemaining = value;
+    },
+    get serapiPlanCredits() {
+      return state.serapiPlanCredits;
+    },
+    set serapiPlanCredits(value: number) {
+      state.serapiPlanCredits = value;
+    },
     get creditsRemaining() {
       return state.creditsRemaining;
     },
@@ -308,6 +465,16 @@ export function startMockUpstream(port = 0): MockUpstream {
     },
     setOpencodeSearchMode: (mode) => {
       state.opencodeSearchMode = mode;
+    },
+    setSerapiSearchMode: (mode) => {
+      state.serapiSearchMode = mode;
+    },
+    setSerapiAccountMode: (mode) => {
+      state.serapiAccountMode = mode;
+    },
+    setSerapiCredits: (remaining, plan) => {
+      state.serapiCreditsRemaining = remaining;
+      if (typeof plan === "number") state.serapiPlanCredits = plan;
     },
     setCredits: (credits) => {
       state.creditsRemaining = credits;

@@ -3,12 +3,14 @@ import type { ProviderAdapter } from "./types";
 import { firecrawlAdapter } from "./firecrawl";
 import { deepseekAdapter } from "./deepseek";
 import { opencodeAdapter } from "./opencode";
+import { serapiAdapter } from "./serapi";
 import { genericAdapter } from "./generic";
 
 const ADAPTERS: Record<ProviderType, ProviderAdapter> = {
   firecrawl: firecrawlAdapter,
   deepseek: deepseekAdapter,
   opencode: opencodeAdapter,
+  serapi: serapiAdapter,
   generic: genericAdapter,
 };
 

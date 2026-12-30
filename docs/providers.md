@@ -16,6 +16,7 @@ The adapter registry is the only place that knows about provider-specific HTTP s
 | `src/providers/firecrawl.ts` | Firecrawl passthrough, `/api/search` bridge, readiness/credit probes. |
 | `src/providers/deepseek.ts` | DeepSeek `/v1/tools/search` adapter. |
 | `src/providers/opencode.ts` | OpenCode Console `/console/api/websearch` adapter. |
+| `src/providers/serapi.ts` | SerpApi `/search.json` and free `/account` probe adapter. |
 | `src/providers/generic.ts` | Config-driven REST search adapter and presets. |
 | `src/providers/search.ts` | Firecrawl v1/v2 search response builders. |
 | `src/providers/store.ts` | Provider CRUD, validation, encryption, health transitions, events. |
@@ -31,7 +32,7 @@ The adapter registry is the only place that knows about provider-specific HTTP s
 interface Provider {
   id: string;                 // slug, immutable after creation
   name: string;
-  type: "firecrawl" | "deepseek" | "opencode" | "generic";
+  type: "firecrawl" | "deepseek" | "opencode" | "serapi" | "generic";
   baseUrl: string;            // scheme + host, no /v1 or /v2 suffix
   apiKeySet: boolean;         // secret never returned by the API
   apiKeyHint: string | null;  // last 4 characters
@@ -42,7 +43,7 @@ interface Provider {
   capabilities: Capability[];
   config: Record<string, unknown>;
   probeIntervalSeconds: number | null; // per-provider override
-  creditsRemaining: number | null;     // Firecrawl credit snapshot
+  creditsRemaining: number | null;     // Firecrawl and SerpApi credit snapshot
   creditsPlan: number | null;
   creditsPeriodEnd: string | null;
   creditsCheckedAt: string | null;
@@ -61,6 +62,7 @@ Create/update payloads accept `id`, `name`, `type`, `baseUrl`, `apiKey`, `priori
 | `firecrawl` | `search`, `scrape`, `crawl`, `map`, `extract`, `batch_scrape`, `proxy` | `/v1/*` and `/v2/*` passthrough; `/api/search` bridged to `/v2/search`. |
 | `deepseek` | `search` | Same search paths. |
 | `opencode` | `search` | Same search paths. |
+| `serapi` | `search` | Same search paths. |
 | `generic` | `search` | Same search paths. |
 
 `proxy` covers unrecognized `/v1/*` or `/v2/*` paths such as `/v1/team/credit-usage`. Only Firecrawl supports it. A request for an operation no enabled provider supports returns `501` with a message naming the operation.
@@ -137,6 +139,34 @@ The probe also reads two Console endpoints for money:
 - A key without **Billing › Read** gets `403` from the balance endpoint. The adapter ignores that response and still reports spend from the usage summary. With no balance, the dashboard badge shows the **web-search slice** (`$X / 30d`) instead of the workspace total.
 - The usage summary totals the whole workspace, including inference; the dashboard surfaces only the `web-search` share (badge, tooltip, and provider test panel) because that is the spend this router causes. `spendUsd` remains in the API payload for consumers that want the total.
 - Probe billing reads are free; only the search probe is billed.
+
+### SerpApi
+
+```json
+{
+  "searchPath": "/search.json",
+  "accountPath": "/account",
+  "engine": "google",
+  "location": "Austin, Texas",
+  "gl": "us",
+  "hl": "en",
+  "googleDomain": "google.com",
+  "safe": "active",
+  "device": "desktop",
+  "noCache": false,
+  "probeMode": "account"
+}
+```
+
+- Calls `GET <baseUrl><searchPath>` (default `/search.json`) with `api_key` when a key is set, `engine` (default `google`), `q`, and `num` equal to the request limit. Optional config params `location`, `gl`, `hl`, `googleDomain` (`google_domain`), `safe`, `device`, and `noCache` (`no_cache`) are sent when set.
+- Caller overflow fields from the request body for `engine`, `location`, `gl`, `hl`, `google_domain`, `safe`, `tbs`, `device`, `start`, and `no_cache` are forwarded when scalar. They cannot override `api_key`, `q`, or `num`.
+- Validation requires an http(s) base URL, paths that start with `/`, and `probeMode` set to `"account"` or `"search"`.
+- Response mapping: `organic_results` items map `link` to `url`, `title` to `title`, `snippet` to `description`, `source` to `siteName`, and `date` to `publishedAt`. Items without `link` are dropped and results are sliced to the request limit. Result metadata includes `position`, `source`, and `displayedLink`, and the raw payload is returned with `api_key` redacted.
+- Successful routed searches record `creditsUsed: 1` in `proxy_logs` and in v2 or `/api/search` envelopes.
+- A `search_metadata.status` of `"Error"` returns a `502` failure. A `429` whose body says searches ran out classifies as `quota` instead of `rate_limit`. Invalid JSON classifies as `invalid_response`. A `Success` response with empty `organic_results` is a successful empty result.
+- Default probe: `probeMode: "account"` calls `GET <baseUrl><accountPath>` (default `/account`) with only `api_key`. This endpoint is free and does not consume searches. It reads `plan_searches_left` with fallback to `total_searches_left` as remaining searches, `searches_per_month` as plan credits, and `plan_renewal_date` as the period end. A remaining balance of `0` or less is a `quota` probe failure that still returns `credits` and disables the provider on that probe. Healthy providers refresh credits on the normal health interval.
+- Probe responses and errors redact the API key, including the `api_key` value echoed by `/account`, and return `[redacted]` in its place. Search responses and errors are redacted the same way.
+- `probeMode: "search"` calls the normal search path with `q` set to the health-check text and `num=1`, then validates the `organic_results` array. It may consume one search and does not refresh the credit snapshot.
 
 ### Generic REST
 
@@ -282,8 +312,8 @@ interface ProviderAdapter {
 - **Base URLs never include `/v1` or `/v2`.** Paths are appended by the adapter or preserved from the incoming request. Trailing slashes are stripped by the provider store.
 - **Firecrawl self-hosted may not expose team/billing routes.** `probeMode: "auto"` falls back to `/v0/health/readiness` when credit usage returns `404`.
 - **Firecrawl probes do not validate auth in readiness mode.** Use `probeMode: "auto"`/`"credit"` with a Cloud key so the credit endpoint validates the key; a bad key will fail the probe.
-- **DeepSeek probes and OpenCode search probes cost money.** A one-result search is billed if successful. OpenCode bills $0.01 per successful search. Use DeepSeek `probeMode: "models"` or OpenCode `probeMode: "usage"` for a free auth check while the provider is healthy or unknown; unhealthy OpenCode providers are probed through search so a passing usage check cannot re-enable a provider whose paid search path returns `402`. Probe spend does not appear in `/api/logs` or `/api/analytics` because probes are not request-logged.
-- **Logged credits and cost come from different sources.** `creditsUsed` is extracted from provider response bodies (Firecrawl `creditsUsed`, generic `usage.credits`, and similar keys); `costUsd` is currently a fixed estimate only for DeepSeek (`$0.00075`) and OpenCode (`$0.01`) per successful routed search. Failed requests and responses with no numeric credit field stay `null`; analytics sums treat `null` as 0. Normalized v2 search envelopes set `creditsUsed: 0` when an adapter omits it, so DeepSeek and OpenCode v2 or `/api/search` rows log `creditsUsed: 0` while v1 rows log `null`.
+- **DeepSeek probes, OpenCode search probes, and SerpApi search probes cost money.** A one-result search is billed if successful. OpenCode bills $0.01 per successful search. Use DeepSeek `probeMode: "models"`, OpenCode `probeMode: "usage"`, or SerpApi `probeMode: "account"` for a free auth check while the provider is healthy or unknown; unhealthy OpenCode providers are probed through search so a passing usage check cannot re-enable a provider whose paid search path returns `402`. The SerpApi account probe is free and returns remaining searches; its search probe consumes one search. Probe spend does not appear in `/api/logs` or `/api/analytics` because probes are not request-logged.
+- **Logged credits and cost come from different sources.** `creditsUsed` is extracted from provider response bodies (Firecrawl `creditsUsed`, generic `usage.credits`, and similar keys), and SerpApi sets it to `1` per successful routed search; `costUsd` is currently a fixed estimate only for DeepSeek (`$0.00075`) and OpenCode (`$0.01`) per successful routed search. Failed requests and responses with no numeric credit field stay `null`; analytics sums treat `null` as 0. Normalized v2 search envelopes set `creditsUsed: 0` when an adapter omits it, so DeepSeek and OpenCode v2 or `/api/search` rows log `creditsUsed: 0` while v1 rows log `null`.
 - **Generic preset mapping is path-based, not schema-based.** If a provider changes its response shape, update `resultsPath`/`fields`; no code change is needed.
 - **A generic provider with no `search` config is rejected.** Use the `custom` preset or send a complete `search` object.
 - **Capabilities are derived from the adapter, not from config.** Changing `config` does not make a search-only provider handle scrape.

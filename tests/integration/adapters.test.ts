@@ -505,4 +505,594 @@ describe("provider adapters", () => {
       ctx.close();
     }
   });
+
+  test("SerpApi maps v1, v2, and unified search responses and limit", async () => {
+    const ctx = await createTestContext();
+    const upstream = startMockUpstream();
+    try {
+      await addProvider(ctx, {
+        id: "serapi",
+        type: "serapi",
+        baseUrl: upstream.url,
+        apiKey: "serapi-test-key",
+        priority: 100,
+        config: {
+          location: "Austin, Texas",
+          gl: "us",
+          hl: "en",
+          googleDomain: "google.com",
+          safe: "active",
+          device: "desktop",
+          noCache: true,
+        },
+      });
+
+      const v1 = await postSearch(ctx, "/v1/search", { query: "hello world", limit: 2 });
+      expect(v1.status).toBe(200);
+      const v1Payload = (await v1.json()) as {
+        success: boolean;
+        data: {
+          title: string;
+          url: string;
+          description: string;
+          metadata: Record<string, unknown>;
+        }[];
+      };
+      expect(v1Payload.success).toBe(true);
+      expect(v1Payload.data).toHaveLength(2);
+      expect(v1Payload.data[0]?.url).toBe("https://example.com/serapi");
+      expect(v1Payload.data[0]?.title).toBe("SerpApi mock");
+      expect(v1Payload.data[0]?.description).toBe("A SerpApi search result");
+      expect(v1Payload.data[0]?.metadata).toMatchObject({
+        position: 1,
+        source: "Example",
+        displayedLink: "example.com",
+        siteName: "Example",
+        publishedAt: "2026-02-01T00:00:00Z",
+      });
+      expect(v1Payload.data[1]?.title).toBe("SerpApi undated");
+      expect(v1Payload.data.some((item) => item.title === "SerpApi missing link")).toBe(false);
+
+      const v2 = await postSearch(ctx, "/v2/search", { query: "hello world", limit: 2 });
+      expect(v2.status).toBe(200);
+      const v2Payload = (await v2.json()) as {
+        success: boolean;
+        data: { web: { title: string; url: string }[] };
+        creditsUsed: number;
+      };
+      expect(v2Payload.data.web).toHaveLength(2);
+      expect(v2Payload.data.web[0]?.title).toBe("SerpApi mock");
+      expect(v2Payload.creditsUsed).toBe(1);
+      expect(JSON.stringify(v2Payload)).not.toContain("serapi-test-key");
+
+      const unified = await postSearch(ctx, "/api/search", { query: "hello world", limit: 1 });
+      expect(unified.status).toBe(200);
+      const unifiedPayload = (await unified.json()) as {
+        data: { web: { title: string }[] };
+        creditsUsed: number;
+      };
+      expect(unifiedPayload.data.web).toHaveLength(1);
+      expect(unifiedPayload.data.web[0]?.title).toBe("SerpApi mock");
+      expect(unifiedPayload.creditsUsed).toBe(1);
+
+      const firstRequest = upstream.requests[0]!;
+      expect(firstRequest.method).toBe("GET");
+      const url = new URL(firstRequest.path, "http://mock");
+      expect(url.pathname).toBe("/search.json");
+      expect(url.searchParams.get("api_key")).toBe("serapi-test-key");
+      expect(url.searchParams.get("engine")).toBe("google");
+      expect(url.searchParams.get("q")).toBe("hello world");
+      expect(url.searchParams.get("num")).toBe("2");
+      expect(url.searchParams.get("location")).toBe("Austin, Texas");
+      expect(url.searchParams.get("gl")).toBe("us");
+      expect(url.searchParams.get("hl")).toBe("en");
+      expect(url.searchParams.get("google_domain")).toBe("google.com");
+      expect(url.searchParams.get("safe")).toBe("active");
+      expect(url.searchParams.get("device")).toBe("desktop");
+      expect(url.searchParams.get("no_cache")).toBe("true");
+
+      const logs = ctx.runtime.logger.query({ limit: 10 }).rows;
+      expect(logs).toHaveLength(3);
+      expect(logs.every((row) => row.creditsUsed === 1)).toBe(true);
+    } finally {
+      upstream.close();
+      ctx.close();
+    }
+  });
+
+  test("SerpApi accepts scalar overflow fields without allowing api_key override", async () => {
+    const ctx = await createTestContext();
+    const upstream = startMockUpstream();
+    try {
+      await addProvider(ctx, {
+        id: "serapi",
+        type: "serapi",
+        baseUrl: upstream.url,
+        apiKey: "serapi-overflow-key",
+        priority: 100,
+        config: { location: "Austin, Texas", gl: "us", device: "desktop", noCache: true },
+      });
+
+      const response = await postSearch(ctx, "/v2/search", {
+        query: "overflow",
+        limit: 1,
+        engine: "google_news",
+        location: "London",
+        gl: "gb",
+        hl: "fr",
+        google_domain: "google.co.uk",
+        safe: "off",
+        tbs: "qdr:d",
+        device: "mobile",
+        start: 10,
+        no_cache: false,
+        api_key: "attacker-key",
+        unknown_field: "ignored",
+      });
+      expect(response.status).toBe(200);
+
+      const firstUrl = new URL(upstream.requests[0]!.path, "http://mock");
+      expect(firstUrl.searchParams.get("api_key")).toBe("serapi-overflow-key");
+      expect(firstUrl.searchParams.get("engine")).toBe("google_news");
+      expect(firstUrl.searchParams.get("location")).toBe("London");
+      expect(firstUrl.searchParams.get("gl")).toBe("gb");
+      expect(firstUrl.searchParams.get("hl")).toBe("fr");
+      expect(firstUrl.searchParams.get("google_domain")).toBe("google.co.uk");
+      expect(firstUrl.searchParams.get("safe")).toBe("off");
+      expect(firstUrl.searchParams.get("tbs")).toBe("qdr:d");
+      expect(firstUrl.searchParams.get("device")).toBe("mobile");
+      expect(firstUrl.searchParams.get("start")).toBe("10");
+      expect(firstUrl.searchParams.get("no_cache")).toBe("false");
+      expect(firstUrl.searchParams.get("unknown_field")).toBeNull();
+      expect(firstUrl.searchParams.get("q")).toBe("overflow");
+      expect(firstUrl.searchParams.get("num")).toBe("1");
+
+      const nonScalar = await postSearch(ctx, "/v2/search", {
+        query: "ignored objects",
+        limit: 1,
+        engine: { value: "bing" },
+        location: ["Paris"],
+        gl: null,
+        no_cache: { value: false },
+        api_key: "attacker-key-2",
+      });
+      expect(nonScalar.status).toBe(200);
+      const secondUrl = new URL(upstream.requests[1]!.path, "http://mock");
+      expect(secondUrl.searchParams.get("api_key")).toBe("serapi-overflow-key");
+      expect(secondUrl.searchParams.get("engine")).toBe("google");
+      expect(secondUrl.searchParams.get("location")).toBe("Austin, Texas");
+      expect(secondUrl.searchParams.get("gl")).toBe("us");
+      expect(secondUrl.searchParams.get("device")).toBe("desktop");
+      expect(secondUrl.searchParams.get("no_cache")).toBe("true");
+    } finally {
+      upstream.close();
+      ctx.close();
+    }
+  });
+
+  test("SerpApi account probe returns credits and redacts the echoed api_key", async () => {
+    const ctx = await createTestContext();
+    const upstream = startMockUpstream();
+    try {
+      await addProvider(ctx, {
+        id: "serapi",
+        type: "serapi",
+        baseUrl: upstream.url,
+        apiKey: "serapi-probe-secret",
+        priority: 100,
+      });
+      upstream.setSerapiCredits(321, 2_000);
+
+      const tested = await request(ctx.app, "/api/providers/serapi/test", { method: "POST" });
+      expect(tested.status).toBe(200);
+      const result = (await tested.json()) as {
+        ok: boolean;
+        statusCode: number | null;
+        body: string | null;
+        failureKind: string | null;
+        credits: {
+          remainingCredits: number;
+          planCredits: number | null;
+          periodEnd: string | null;
+        } | null;
+        state: {
+          health: string;
+          creditsRemaining: number | null;
+          creditsPlan: number | null;
+          creditsPeriodEnd: string | null;
+          creditsCheckedAt: string | null;
+        };
+      };
+      expect(result.ok).toBe(true);
+      expect(result.statusCode).toBe(200);
+      expect(result.failureKind).toBeNull();
+      expect(result.body).not.toBeNull();
+      expect(result.body).not.toContain("serapi-probe-secret");
+      expect(result.body).toContain("[redacted]");
+      expect(result.credits).toEqual({
+        remainingCredits: 321,
+        planCredits: 2_000,
+        periodEnd: "2027-01-15T00:00:00.000Z",
+      });
+      expect(result.state.health).toBe("healthy");
+      expect(result.state.creditsRemaining).toBe(321);
+      expect(result.state.creditsPlan).toBe(2_000);
+      expect(result.state.creditsPeriodEnd).toBe("2027-01-15T00:00:00.000Z");
+      expect(result.state.creditsCheckedAt).not.toBeNull();
+
+      const accountRequest = upstream.requests.at(-1)!;
+      expect(accountRequest.method).toBe("GET");
+      const accountUrl = new URL(accountRequest.path, "http://mock");
+      expect(accountUrl.pathname).toBe("/account");
+      expect([...accountUrl.searchParams.keys()]).toEqual(["api_key"]);
+      expect(accountUrl.searchParams.get("api_key")).toBe("serapi-probe-secret");
+      expect(upstream.requests.some((entry) => entry.path.startsWith("/search.json"))).toBe(false);
+
+      upstream.setSerapiAccountMode("fallback");
+      upstream.setSerapiCredits(42, 500);
+      const fallbackTested = await request(ctx.app, "/api/providers/serapi/test", {
+        method: "POST",
+      });
+      const fallback = (await fallbackTested.json()) as {
+        ok: boolean;
+        body: string | null;
+        credits: {
+          remainingCredits: number;
+          planCredits: number | null;
+          periodEnd: string | null;
+        } | null;
+      };
+      expect(fallback.ok).toBe(true);
+      expect(fallback.body).not.toContain("serapi-probe-secret");
+      expect(fallback.credits).toEqual({
+        remainingCredits: 42,
+        planCredits: 500,
+        periodEnd: "2027-01-15T00:00:00.000Z",
+      });
+    } finally {
+      upstream.close();
+      ctx.close();
+    }
+  });
+
+  test("SerpApi account quota failure returns credits and disables the provider", async () => {
+    const ctx = await createTestContext();
+    const upstream = startMockUpstream();
+    try {
+      await addProvider(ctx, {
+        id: "serapi",
+        type: "serapi",
+        baseUrl: upstream.url,
+        apiKey: "serapi-quota-key",
+        priority: 100,
+      });
+      upstream.setSerapiCredits(0, 2_000);
+
+      const tested = await request(ctx.app, "/api/providers/serapi/test", { method: "POST" });
+      expect(tested.status).toBe(200);
+      const result = (await tested.json()) as {
+        ok: boolean;
+        statusCode: number | null;
+        failureKind: string | null;
+        body: string | null;
+        error: string | null;
+        credits: {
+          remainingCredits: number;
+          planCredits: number | null;
+          periodEnd: string | null;
+        } | null;
+        state: { health: string; creditsRemaining: number | null };
+      };
+      expect(result.ok).toBe(false);
+      expect(result.failureKind).toBe("quota");
+      expect(result.statusCode).toBe(200);
+      expect(result.body).not.toContain("serapi-quota-key");
+      expect(result.error).toContain("0 remaining searches");
+      expect(result.credits).toEqual({
+        remainingCredits: 0,
+        planCredits: 2_000,
+        periodEnd: "2027-01-15T00:00:00.000Z",
+      });
+      expect(result.state.health).toBe("unhealthy");
+      expect(result.state.creditsRemaining).toBe(0);
+
+      upstream.setSerapiCredits(10, 2_000);
+      upstream.setSerapiAccountMode("fail429OutOfSearches");
+      const limited = await request(ctx.app, "/api/providers/serapi/test", { method: "POST" });
+      const limitedResult = (await limited.json()) as {
+        ok: boolean;
+        statusCode: number | null;
+        failureKind: string | null;
+        body: string | null;
+      };
+      expect(limitedResult.ok).toBe(false);
+      expect(limitedResult.statusCode).toBe(429);
+      expect(limitedResult.failureKind).toBe("quota");
+      expect(limitedResult.body).not.toContain("serapi-quota-key");
+    } finally {
+      upstream.close();
+      ctx.close();
+    }
+  });
+
+  test("SerpApi account probe classifies auth failures, invalid payloads, and redacts errors", async () => {
+    const ctx = await createTestContext();
+    const upstream = startMockUpstream();
+    try {
+      await addProvider(ctx, {
+        id: "serapi",
+        type: "serapi",
+        baseUrl: upstream.url,
+        apiKey: "serapi-bad-key",
+        priority: 100,
+      });
+
+      upstream.setSerapiAccountMode("fail401");
+      const unauthorized = await request(ctx.app, "/api/providers/serapi/test", { method: "POST" });
+      const unauthorizedResult = (await unauthorized.json()) as {
+        ok: boolean;
+        statusCode: number | null;
+        failureKind: string | null;
+        body: string | null;
+        error: string | null;
+      };
+      expect(unauthorizedResult.ok).toBe(false);
+      expect(unauthorizedResult.statusCode).toBe(401);
+      expect(unauthorizedResult.failureKind).toBe("auth");
+      expect(unauthorizedResult.body).not.toContain("serapi-bad-key");
+      expect(unauthorizedResult.error).toBe("Invalid API key");
+
+      upstream.setSerapiAccountMode("invalid");
+      const invalid = await request(ctx.app, "/api/providers/serapi/test", { method: "POST" });
+      const invalidResult = (await invalid.json()) as {
+        ok: boolean;
+        statusCode: number | null;
+        failureKind: string | null;
+        body: string | null;
+      };
+      expect(invalidResult.ok).toBe(false);
+      expect(invalidResult.statusCode).toBe(200);
+      expect(invalidResult.failureKind).toBe("invalid_response");
+      expect(invalidResult.body).not.toContain("serapi-bad-key");
+
+      upstream.setSerapiAccountMode("unexpected");
+      const unexpected = await request(ctx.app, "/api/providers/serapi/test", { method: "POST" });
+      const unexpectedResult = (await unexpected.json()) as {
+        ok: boolean;
+        statusCode: number | null;
+        failureKind: string | null;
+      };
+      expect(unexpectedResult.ok).toBe(false);
+      expect(unexpectedResult.statusCode).toBe(200);
+      expect(unexpectedResult.failureKind).toBe("invalid_response");
+    } finally {
+      upstream.close();
+      ctx.close();
+    }
+  });
+
+  test("SerpApi search probe consumes one search and validates organic_results", async () => {
+    const ctx = await createTestContext();
+    const upstream = startMockUpstream();
+    try {
+      await addProvider(ctx, {
+        id: "serapi",
+        type: "serapi",
+        baseUrl: upstream.url,
+        apiKey: "serapi-search-probe-key",
+        priority: 100,
+        config: { probeMode: "search" },
+      });
+
+      const tested = await request(ctx.app, "/api/providers/serapi/test", { method: "POST" });
+      expect(tested.status).toBe(200);
+      const result = (await tested.json()) as {
+        ok: boolean;
+        statusCode: number | null;
+        body: string | null;
+        failureKind: string | null;
+        state: { health: string };
+      };
+      expect(result.ok).toBe(true);
+      expect(result.statusCode).toBe(200);
+      expect(result.failureKind).toBeNull();
+      expect(result.state.health).toBe("healthy");
+      expect(result.body).not.toContain("serapi-search-probe-key");
+      expect(result.body).toContain("[redacted]");
+      expect(upstream.requests.some((entry) => entry.path.startsWith("/account"))).toBe(false);
+
+      const probeRequest = upstream.requests.find((entry) =>
+        entry.path.startsWith("/search.json"),
+      )!;
+      expect(probeRequest.method).toBe("GET");
+      const probeUrl = new URL(probeRequest.path, "http://mock");
+      expect(probeUrl.searchParams.get("api_key")).toBe("serapi-search-probe-key");
+      expect(probeUrl.searchParams.get("engine")).toBe("google");
+      expect(probeUrl.searchParams.get("q")).toBe("web search router health check");
+      expect(probeUrl.searchParams.get("num")).toBe("1");
+
+      upstream.setSerapiSearchMode("unexpected");
+      const unexpected = await request(ctx.app, "/api/providers/serapi/test", { method: "POST" });
+      const unexpectedResult = (await unexpected.json()) as {
+        ok: boolean;
+        statusCode: number | null;
+        failureKind: string | null;
+      };
+      expect(unexpectedResult.ok).toBe(false);
+      expect(unexpectedResult.statusCode).toBe(200);
+      expect(unexpectedResult.failureKind).toBe("invalid_response");
+
+      upstream.setSerapiSearchMode("invalid");
+      const invalid = await request(ctx.app, "/api/providers/serapi/test", { method: "POST" });
+      const invalidResult = (await invalid.json()) as {
+        ok: boolean;
+        failureKind: string | null;
+      };
+      expect(invalidResult.ok).toBe(false);
+      expect(invalidResult.failureKind).toBe("invalid_response");
+
+      upstream.setSerapiSearchMode("fail429OutOfSearches");
+      const limited = await request(ctx.app, "/api/providers/serapi/test", { method: "POST" });
+      const limitedResult = (await limited.json()) as {
+        ok: boolean;
+        statusCode: number | null;
+        failureKind: string | null;
+        body: string | null;
+      };
+      expect(limitedResult.ok).toBe(false);
+      expect(limitedResult.statusCode).toBe(429);
+      expect(limitedResult.failureKind).toBe("quota");
+      expect(limitedResult.body).not.toContain("serapi-search-probe-key");
+    } finally {
+      upstream.close();
+      ctx.close();
+    }
+  });
+
+  test("SerpApi classifies a 429 out-of-searches response as quota", async () => {
+    const ctx = await createTestContext();
+    const upstream = startMockUpstream();
+    try {
+      await addProvider(ctx, {
+        id: "serapi",
+        type: "serapi",
+        baseUrl: upstream.url,
+        apiKey: "serapi-rate-key",
+        priority: 100,
+      });
+
+      upstream.setSerapiSearchMode("fail429");
+      const rateLimited = await postSearch(ctx, "/v2/search");
+      expect(rateLimited.status).toBe(502);
+      const ratePayload = (await rateLimited.json()) as {
+        error: string;
+        attempts: { failureKind: string | null }[];
+      };
+      expect(ratePayload.error).toBe("All providers failed");
+      expect(ratePayload.attempts[0]?.failureKind).toBe("rate_limit");
+
+      upstream.setSerapiSearchMode("fail429OutOfSearches");
+      const exhausted = await postSearch(ctx, "/v2/search");
+      expect(exhausted.status).toBe(502);
+      const exhaustedPayload = (await exhausted.json()) as {
+        attempts: { failureKind: string | null; error: string | null }[];
+      };
+      expect(exhaustedPayload.attempts[0]?.failureKind).toBe("quota");
+      expect(JSON.stringify(exhaustedPayload)).not.toContain("serapi-rate-key");
+      const provider = await ctx.runtime.providers.getPublic("serapi");
+      expect(provider?.health).toBe("unhealthy");
+      expect(provider?.lastStatusCode).toBe(429);
+    } finally {
+      upstream.close();
+      ctx.close();
+    }
+  });
+
+  test("SerpApi handles invalid JSON, error status, empty results, and upstream errors", async () => {
+    const ctx = await createTestContext();
+    const upstream = startMockUpstream();
+    try {
+      ctx.runtime.settings.update({ routing: { failureThreshold: 10 } });
+      await addProvider(ctx, {
+        id: "serapi",
+        type: "serapi",
+        baseUrl: upstream.url,
+        apiKey: "serapi-error-key",
+        priority: 100,
+      });
+
+      upstream.setSerapiSearchMode("invalid");
+      const invalid = await postSearch(ctx, "/v2/search");
+      expect(invalid.status).toBe(502);
+      const invalidPayload = (await invalid.json()) as {
+        attempts: { failureKind: string | null }[];
+      };
+      expect(invalidPayload.attempts[0]?.failureKind).toBe("invalid_response");
+
+      upstream.setSerapiSearchMode("errorStatus");
+      const errorStatus = await postSearch(ctx, "/v2/search");
+      expect(errorStatus.status).toBe(502);
+      const errorPayload = (await errorStatus.json()) as {
+        attempts: { failureKind: string | null; statusCode: number | null }[];
+      };
+      expect(errorPayload.attempts[0]?.failureKind).toBe("server");
+      expect(errorPayload.attempts[0]?.statusCode).toBe(502);
+
+      upstream.setSerapiSearchMode("unexpected");
+      const unexpected = await postSearch(ctx, "/v2/search");
+      expect(unexpected.status).toBe(502);
+      const unexpectedPayload = (await unexpected.json()) as {
+        attempts: { failureKind: string | null }[];
+      };
+      expect(unexpectedPayload.attempts[0]?.failureKind).toBe("invalid_response");
+
+      upstream.setSerapiSearchMode("empty");
+      const empty = await postSearch(ctx, "/v2/search");
+      expect(empty.status).toBe(200);
+      const emptyPayload = (await empty.json()) as {
+        success: boolean;
+        data: { web: unknown[] };
+        creditsUsed: number;
+      };
+      expect(emptyPayload.success).toBe(true);
+      expect(emptyPayload.data.web).toEqual([]);
+      expect(emptyPayload.creditsUsed).toBe(1);
+      const emptyLog = ctx.runtime.logger.query({ limit: 1 }).rows[0];
+      expect(emptyLog?.creditsUsed).toBe(1);
+
+      upstream.setSerapiSearchMode("fail401");
+      const unauthorized = await postSearch(ctx, "/v2/search");
+      expect(unauthorized.status).toBe(502);
+      const unauthorizedPayload = (await unauthorized.json()) as {
+        attempts: { failureKind: string | null }[];
+      };
+      expect(unauthorizedPayload.attempts[0]?.failureKind).toBe("auth");
+
+      upstream.setSerapiSearchMode("fail500");
+      const serverError = await postSearch(ctx, "/v2/search");
+      expect(serverError.status).toBe(502);
+      const serverPayload = (await serverError.json()) as {
+        attempts: { failureKind: string | null }[];
+      };
+      expect(serverPayload.attempts[0]?.failureKind).toBe("server");
+
+      upstream.setSerapiSearchMode("fail400");
+      const clientError = await postSearch(ctx, "/v2/search");
+      expect(clientError.status).toBe(400);
+      const clientPayload = (await clientError.json()) as { error: string };
+      expect(clientPayload.error).toBe("Bad request from upstream");
+    } finally {
+      upstream.close();
+      ctx.close();
+    }
+  });
+
+  test("SerpApi validates base URL, paths, and probe mode", async () => {
+    const ctx = await createTestContext();
+    try {
+      const response = await request(ctx.app, "/api/providers", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          id: "bad-serapi",
+          type: "serapi",
+          baseUrl: "ftp://example.com",
+          config: {
+            searchPath: "search.json",
+            accountPath: "account",
+            probeMode: "auto",
+          },
+        }),
+      });
+      expect(response.status).toBe(400);
+      const payload = (await response.json()) as { issues: string[] };
+      const issues = payload.issues.join("; ");
+      expect(issues).toContain("Base URL must be a valid http(s) URL");
+      expect(issues).toContain("Search path must start with /");
+      expect(issues).toContain("Account path must start with /");
+      expect(issues).toContain('Probe mode must be "account" or "search"');
+    } finally {
+      ctx.close();
+    }
+  });
 });

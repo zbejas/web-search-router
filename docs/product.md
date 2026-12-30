@@ -23,7 +23,7 @@ Operators run the service with Bun or Docker Compose, open a browser dashboard, 
 ## Capabilities and Constraints
 
 - Provider adapters: Firecrawl Cloud and self-hosted, DeepSeek `POST /v1/tools/search`, OpenCode Console hosted web search, SerpApi `GET /search.json` with a free `/account` credit probe, Exa `POST /search` with a team info probe that falls back to a one-result `lite` search, Tavily `POST /search` with a free `/usage` credit probe and an optional one-result search probe, and a configurable generic REST adapter with a broad preset library: Tavily preset, Brave, SearXNG, Exa preset, Serper, DuckDuckGo, Google CSE, SerpAPI preset, SearchApi, ScrapingDog, ValueSERP, Zenserp, Kagi, You.com, NewsAPI, GNews, Hacker News, GitHub, Stack Exchange, Reddit, Crossref, Semantic Scholar, and Google Books.
-- Firecrawl v1 and v2 response shapes are preserved for passthrough. Non-Firecrawl search results are normalized into the matching v1 or v2 shape.
+- Firecrawl v1 and v2 response shapes are preserved for passthrough. Non-Firecrawl search results are normalized into the matching v1 or v2 shape and ordered best-first by provider score or position before the request limit is applied.
 - Higher priority numbers win. Manual disable is separate from automatic unhealthy state. Manually disabled providers are never routed to.
 - Failed providers are auto-disabled after a configurable number of consecutive failures. Probes run on a configurable interval. Successful probes re-enable them. Healthy providers are not probed by default.
 - If no healthy provider works, auto-disabled providers can be tried as a last resort; the operator can turn this off.

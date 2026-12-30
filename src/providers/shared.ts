@@ -27,6 +27,35 @@ export function trimLimit(value: unknown, fallback: number, max: number): number
   return Math.max(1, Math.min(max, Math.trunc(parsed)));
 }
 
+export type SortDirection = "asc" | "desc";
+
+/**
+ * Returns a new array sorted by a numeric metric. Items with a finite metric
+ * come first in the requested direction; items missing the metric keep their
+ * original relative order at the end. Ties keep their original relative order.
+ */
+export function sortByMetric<T>(
+  items: readonly T[],
+  metric: (item: T) => number | null | undefined,
+  direction: SortDirection,
+): T[] {
+  const scored: Array<{ item: T; value: number; index: number }> = [];
+  const missing: T[] = [];
+  items.forEach((item, index) => {
+    const value = metric(item);
+    if (typeof value === "number" && Number.isFinite(value)) {
+      scored.push({ item, value, index });
+    } else {
+      missing.push(item);
+    }
+  });
+  scored.sort((a, b) => {
+    if (a.value === b.value) return a.index - b.index;
+    return direction === "desc" ? b.value - a.value : a.value - b.value;
+  });
+  return [...scored.map((entry) => entry.item), ...missing];
+}
+
 export function searchRequestFromBody(
   body: ArrayBuffer | null,
   requestUrl: URL,

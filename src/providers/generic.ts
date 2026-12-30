@@ -20,6 +20,7 @@ import {
   hintForStatus,
   jsonResponse,
   searchRequestFromBody,
+  sortByMetric,
   statusFailureKind,
   timedFetch,
   upstreamFailure,
@@ -120,8 +121,7 @@ function normalizeResults(
   const results = getPath(payload, search.resultsPath ?? "results");
   if (!Array.isArray(results)) return [];
   const fields = search.fields ?? {};
-  return results
-    .slice(0, limit)
+  const mapped = results
     .map((item): SearchResult | null => {
       if (!item || typeof item !== "object") return null;
       const url = asText(getPath(item, fields.url ?? "url"));
@@ -144,6 +144,7 @@ function normalizeResults(
       };
     })
     .filter((item): item is SearchResult => item !== null);
+  return sortByMetric(mapped, (item) => item.score, "desc").slice(0, limit);
 }
 
 function buildSearchRequest(

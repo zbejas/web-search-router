@@ -16,6 +16,7 @@ import {
   hintForStatus,
   jsonResponse,
   searchRequestFromBody,
+  sortByMetric,
   statusFailureKind,
   timedFetch,
   upstreamFailure,
@@ -168,9 +169,12 @@ function normalizeResults(payload: unknown, limit: number): SearchResult[] {
         displayedLink: value.displayed_link,
       },
     });
-    if (results.length >= limit) break;
   }
-  return results;
+  return sortByMetric(
+    results,
+    (result) => finiteNumber(result.metadata?.position),
+    "asc",
+  ).slice(0, limit);
 }
 
 function searchErrorFromPayload(payload: Record<string, unknown>): string | undefined {

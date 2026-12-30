@@ -25,6 +25,20 @@ const DEFAULT_CONFIG: Record<ProviderType, Record<string, unknown>> = {
     engine: "google",
     probeMode: "account",
   },
+  exa: {
+    searchPath: "/search",
+    teamPath: "/websets/v0/teams/me",
+    type: "auto",
+    contents: { text: true },
+    probeMode: "team",
+  },
+  tavily: {
+    searchPath: "/search",
+    usagePath: "/usage",
+    searchDepth: "basic",
+    includeUsage: true,
+    probeMode: "usage",
+  },
   generic: {},
 };
 

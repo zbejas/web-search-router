@@ -17,6 +17,8 @@ The adapter registry is the only place that knows about provider-specific HTTP s
 | `src/providers/deepseek.ts` | DeepSeek `/v1/tools/search` adapter. |
 | `src/providers/opencode.ts` | OpenCode Console `/console/api/websearch` adapter. |
 | `src/providers/serapi.ts` | SerpApi `/search.json` and free `/account` probe adapter. |
+| `src/providers/exa.ts` | Exa `POST /search` adapter with team info and lite search probes. |
+| `src/providers/tavily.ts` | Tavily `POST /search` adapter with `/usage` credit and search probes. |
 | `src/providers/generic.ts` | Config-driven REST search adapter and presets. |
 | `src/providers/search.ts` | Firecrawl v1/v2 search response builders. |
 | `src/providers/store.ts` | Provider CRUD, validation, encryption, health transitions, events. |
@@ -32,7 +34,7 @@ The adapter registry is the only place that knows about provider-specific HTTP s
 interface Provider {
   id: string;                 // slug, immutable after creation
   name: string;
-  type: "firecrawl" | "deepseek" | "opencode" | "serapi" | "generic";
+  type: "firecrawl" | "deepseek" | "opencode" | "serapi" | "exa" | "tavily" | "generic";
   baseUrl: string;            // scheme + host, no /v1 or /v2 suffix
   apiKeySet: boolean;         // secret never returned by the API
   apiKeyHint: string | null;  // last 4 characters
@@ -43,7 +45,7 @@ interface Provider {
   capabilities: Capability[];
   config: Record<string, unknown>;
   probeIntervalSeconds: number | null; // per-provider override
-  creditsRemaining: number | null;     // Firecrawl and SerpApi credit snapshot
+  creditsRemaining: number | null;     // Firecrawl, SerpApi, and Tavily credit snapshot
   creditsPlan: number | null;
   creditsPeriodEnd: string | null;
   creditsCheckedAt: string | null;
@@ -63,6 +65,8 @@ Create/update payloads accept `id`, `name`, `type`, `baseUrl`, `apiKey`, `priori
 | `deepseek` | `search` | Same search paths. |
 | `opencode` | `search` | Same search paths. |
 | `serapi` | `search` | Same search paths. |
+| `exa` | `search` | Same search paths. |
+| `tavily` | `search` | Same search paths. |
 | `generic` | `search` | Same search paths. |
 
 `proxy` covers unrecognized `/v1/*` or `/v2/*` paths such as `/v1/team/credit-usage`. Only Firecrawl supports it. A request for an operation no enabled provider supports returns `501` with a message naming the operation.
@@ -168,6 +172,62 @@ The probe also reads two Console endpoints for money:
 - Probe responses and errors redact the API key, including the `api_key` value echoed by `/account`, and return `[redacted]` in its place. Search responses and errors are redacted the same way.
 - `probeMode: "search"` calls the normal search path with `q` set to the health-check text and `num=1`, then validates the `organic_results` array. It may consume one search and does not refresh the credit snapshot.
 
+### Exa
+
+```json
+{
+  "searchPath": "/search",
+  "teamPath": "/websets/v0/teams/me",
+  "type": "auto",
+  "category": "company",
+  "includeDomains": ["example.com"],
+  "excludeDomains": ["spam.example"],
+  "contents": { "text": true },
+  "probeMode": "team"
+}
+```
+
+- Calls `POST <baseUrl><searchPath>` (default `/search`) with `x-api-key` when a key is set and `content-type: application/json`. Base URL is `https://api.exa.ai`.
+- Request body: `{ query, numResults: limit, type, contents }`. `type` defaults to `auto` and `contents` defaults to `{"text": true}`. Optional config `category`, `includeDomains`, and `excludeDomains` are sent when set.
+- Caller overflow fields from the request body for `type`, `category`, `includeDomains`, `excludeDomains`, `startPublishedDate`, `endPublishedDate`, `userLocation`, and `moderation` are forwarded when valid, and `contents` is forwarded when it is an object. These override config values. `api_key`/auth fields, `stream`, and `outputSchema` are never forwarded.
+- Validation requires an http(s) base URL, paths that start with `/`, a `probeMode` of `"team"` or `"search"`, string arrays for domain filters, and an object for `contents`.
+- Response mapping: `results` must be an array. Each item maps `url` to `url`, `title` to `title`, `text` to content, `publishedDate` to `publishedAt`, and numeric `score` when present. `description` uses `summary` when it is a string, otherwise the first `highlights` string, otherwise the serializer falls back to content. Metadata includes `author`, `id`, `favicon`, and `image` when present. Items without `url` are dropped and results are sliced to the request limit.
+- `costDollars.total` is extracted as a finite number and recorded as `costUsd` on the request log and analytics when present. No fixed cost or `creditsUsed` is invented when Exa does not return one. Raw payloads and errors redact the API key.
+- Non-2xx responses parse Exa error bodies (`requestId`, `error`, `tag`) and include the tag in messages such as `Exa returned 401 (INVALID_API_KEY): ...`. `402` classifies as `quota`, `401` as `auth`, `429` as `rate_limit`, `5xx` as `server`, and invalid JSON or missing `results` as `invalid_response`.
+- Default probe: `probeMode: "team"` calls `GET <baseUrl><teamPath>` (default `/websets/v0/teams/me`) with `x-api-key` and expects a JSON object. It does not consume search credits. A `403` or `404` falls back to the lite search probe. Other failures classify normally, and the key is redacted in the probe body and error.
+- `probeMode: "search"` posts `{"query": "web search router health check", "numResults": 1, "type": "lite"}` to the search path, validates `results` is an array, and may consume one search.
+- The dedicated provider records no credit snapshot because Exa has no credit snapshot endpoint. The generic `exa` preset remains available for custom configs with its own header and body mapping.
+
+### Tavily
+
+```json
+{
+  "searchPath": "/search",
+  "usagePath": "/usage",
+  "searchDepth": "basic",
+  "topic": "general",
+  "includeAnswer": "basic",
+  "includeRawContent": "markdown",
+  "includeImages": false,
+  "includeUsage": true,
+  "includeDomains": ["example.com"],
+  "excludeDomains": ["spam.example"],
+  "probeMode": "usage"
+}
+```
+
+- Calls `POST <baseUrl><searchPath>` (default `/search`) with `content-type: application/json` and `Authorization: Bearer <key>` when a key is set. Base URL is `https://api.tavily.com`.
+- Request body: `{ query, max_results, search_depth, include_usage }`, plus configured `topic`, `include_answer`, `include_raw_content`, `include_images`, `include_domains`, and `exclude_domains` when set. `max_results` is the request limit clamped to `1..20`. `search_depth` defaults to `basic`; `include_usage` defaults to `true` so responses report `usage.credits`.
+- Caller overflow fields from the request body for the documented snake_case params `search_depth`, `topic`, `max_results` (clamped to `1..20`), `include_answer`, `include_raw_content`, `include_images`, `include_image_descriptions`, `include_domains`, `exclude_domains`, `include_domains_mode`, `time_range`, `start_date`, `end_date`, `country`, `chunks_per_source`, `include_published_date`, `filter_by_published_date`, `max_age_hours`, `language`, `filter_by_language`, `include_favicon`, `auto_parameters`, `exact_match`, `include_usage`, and `safe_search` are forwarded when valid. Scalar values and string arrays are accepted per field. Auth fields, arbitrary keys, and query overrides are ignored.
+- Validation requires an http(s) base URL, paths that start with `/`, `probeMode` set to `"usage"` or `"search"`, `searchDepth` in `basic`/`advanced`/`fast`/`ultra-fast`, `topic` in `general`/`news`/`finance`, boolean or allowed string values for `includeAnswer` and `includeRawContent`, booleans for `includeImages` and `includeUsage`, and arrays of strings for `includeDomains` and `excludeDomains`.
+- Response mapping: `results` must be an array. Each item requires `url`; items without one are dropped and results are sliced to the request limit. `title` maps to `title`, `content` maps to both `content` and `description` (Tavily has no separate description), string `raw_content` maps to `markdown`, `published_date` maps to `publishedAt`, and numeric `score` maps to `score`. Metadata includes `id` and `favicon` when present.
+- `usage.credits` is recorded as `creditsUsed` on the search response, adapter execution, and request log when it is a finite number. `costUsd` stays `null`; Tavily has no response-derived currency total.
+- Non-2xx responses parse `detail` objects (`detail.error`), `detail` strings, `422` `detail` arrays of validation objects (`msg` fields), and top-level `error` or `message` fallbacks. Errors include status and text such as `Tavily returned 422: ...`. `401` classifies as `auth`, `402` as `quota`, `429` as `rate_limit`, `432` and `433` as `quota`, `434` as `rate_limit` (capacity), `5xx` as `server`, and other `4xx` as `client`. Invalid JSON or missing `results` returns `502` `invalid_response`. Upstream error bodies are sanitized and the API key is redacted from bodies, errors, and raw payloads.
+- Successful routed searches consume Tavily credits: basic, fast, and ultra-fast searches use 1 credit, and advanced searches use 2.
+- Default probe: `probeMode: "usage"` calls `GET <baseUrl><usagePath>` (default `/usage`) with `Authorization: Bearer <key>`. It is free and does not call `/search` or consume search credits, and Tavily limits it to 10 requests per 10 minutes. The response must be a JSON object with `key` and/or `account`. Credits prefer `key.limit - key.usage` when both are finite, otherwise `account.plan_limit - account.plan_usage`. `planCredits` comes from `key.limit` or `account.plan_limit`; `periodEnd` is `null`. A remaining balance of `0` or less is a `quota` probe failure that still returns `credits` and disables the provider on that probe. The probe updates the stored credit snapshot; healthy providers are not re-probed outside the normal health schedule, so the `/usage` rate limit is respected.
+- `probeMode: "search"` posts `{"query": "web search router health check", "max_results": 1, "search_depth": "basic"}` to the search path, validates `results` is an array, and can consume 1 credit. It does not refresh the credit snapshot.
+- All probe bodies are truncated to 2000 characters and redact the API key. The generic `tavily` preset remains available for custom configs; the dedicated `tavily` type adds validated request fields, richer result mapping, credit extraction, and the usage-aware probe.
+
 ### Generic REST
 
 ```json
@@ -270,7 +330,7 @@ If `probe` is omitted entirely, the adapter issues a one-result search and verif
 | `google-books` | `GET /books/v1/volumes`, `items` | optional `key` query | one-result search |
 | `custom` | `POST /search`, `results` | none | one-result search |
 
-SearXNG instances must enable JSON output (`search.formats: [html, json]`); otherwise `/search?format=json` returns `403`. Google Programmable Search also needs a `cx` Search Engine ID in both the search `extraQuery` and the probe path. DuckDuckGo is the Instant Answer API only; it returns related topics, not a full web result page. Reddit public JSON may be rate-limited or blocked. Presets that probe with a one-result search can consume credits.
+SearXNG instances must enable JSON output (`search.formats: [html, json]`); otherwise `/search?format=json` returns `403`. Google Programmable Search also needs a `cx` Search Engine ID in both the search `extraQuery` and the probe path. DuckDuckGo is the Instant Answer API only; it returns related topics, not a full web result page. Reddit public JSON may be rate-limited or blocked. Presets that probe with a one-result search can consume credits. The `tavily` preset is kept for generic custom configs; prefer the dedicated `tavily` provider type for credit tracking and richer mapping.
 
 ### Adding an adapter
 
@@ -302,7 +362,7 @@ interface ProviderAdapter {
 
 - `execute()` may return a raw upstream `Response` (Firecrawl passthrough) or a normalized `searchResponse` for the router to serialize into v1/v2.
 - `AdapterExecution.creditsUsed` and `AdapterExecution.costUsd` carry optional usage metadata for a successful routed request. The router records them on the `proxy_logs` row; if `creditsUsed` is absent it falls back to extracting a non-negative count from the final JSON response body (`creditsUsed`, `credits_used`, `usage.credits`, `usage.creditsUsed`, `data.creditsUsed`, `data.credits_used`).
-- DeepSeek and OpenCode set `costUsd` on successful routed searches (`0.00075` and `0.01` USD) and do not report provider credits; the normalized v2 envelope emits `creditsUsed: 0`, which the router's body fallback logs for v2 and `/api/search` requests. The generic adapter extracts `creditsUsed` from its upstream payload. Failed executions log usage as `null`.
+- DeepSeek and OpenCode set `costUsd` on successful routed searches (`0.00075` and `0.01` USD) and do not report provider credits; the normalized v2 envelope emits `creditsUsed: 0`, which the router's body fallback logs for v2 and `/api/search` requests. Exa sets `costUsd` from response `costDollars.total` when present and does not set `creditsUsed` unless Exa returns one. Tavily sets `creditsUsed` from `usage.credits` when present and never invents `costUsd`. The generic adapter extracts `creditsUsed` from its upstream payload. Failed executions log usage as `null`.
 - `probe()` must consume its response body and return `failureKind` so the health state machine can classify auth, quota, rate-limit, server, and network failures.
 - Probes are not written to `proxy_logs`; only routed proxy/search requests are logged and included in analytics. Probe outcomes update provider health and events instead.
 - Never log or return the decrypted provider key.
@@ -312,8 +372,8 @@ interface ProviderAdapter {
 - **Base URLs never include `/v1` or `/v2`.** Paths are appended by the adapter or preserved from the incoming request. Trailing slashes are stripped by the provider store.
 - **Firecrawl self-hosted may not expose team/billing routes.** `probeMode: "auto"` falls back to `/v0/health/readiness` when credit usage returns `404`.
 - **Firecrawl probes do not validate auth in readiness mode.** Use `probeMode: "auto"`/`"credit"` with a Cloud key so the credit endpoint validates the key; a bad key will fail the probe.
-- **DeepSeek probes, OpenCode search probes, and SerpApi search probes cost money.** A one-result search is billed if successful. OpenCode bills $0.01 per successful search. Use DeepSeek `probeMode: "models"`, OpenCode `probeMode: "usage"`, or SerpApi `probeMode: "account"` for a free auth check while the provider is healthy or unknown; unhealthy OpenCode providers are probed through search so a passing usage check cannot re-enable a provider whose paid search path returns `402`. The SerpApi account probe is free and returns remaining searches; its search probe consumes one search. Probe spend does not appear in `/api/logs` or `/api/analytics` because probes are not request-logged.
-- **Logged credits and cost come from different sources.** `creditsUsed` is extracted from provider response bodies (Firecrawl `creditsUsed`, generic `usage.credits`, and similar keys), and SerpApi sets it to `1` per successful routed search; `costUsd` is currently a fixed estimate only for DeepSeek (`$0.00075`) and OpenCode (`$0.01`) per successful routed search. Failed requests and responses with no numeric credit field stay `null`; analytics sums treat `null` as 0. Normalized v2 search envelopes set `creditsUsed: 0` when an adapter omits it, so DeepSeek and OpenCode v2 or `/api/search` rows log `creditsUsed: 0` while v1 rows log `null`.
+- **DeepSeek probes, OpenCode search probes, SerpApi search probes, Exa search probes, and Tavily search probes cost money.** A one-result search is billed if successful. OpenCode bills $0.01 per successful search. Use DeepSeek `probeMode: "models"`, OpenCode `probeMode: "usage"`, SerpApi `probeMode: "account"`, Exa `probeMode: "team"`, or Tavily `probeMode: "usage"` for a free auth check while the provider is healthy or unknown; unhealthy OpenCode providers are probed through search so a passing usage check cannot re-enable a provider whose paid search path returns `402`. The SerpApi account probe is free and returns remaining searches; its search probe consumes one search. The Exa team probe is free and falls back to a one-result lite search when the team endpoint returns `403` or `404`; its search probe always consumes one search. The Tavily usage probe is free, refreshes the credit snapshot, and is limited to 10 requests per 10 minutes; its search probe consumes 1 credit. Healthy Tavily providers are not re-probed between normal health intervals. Probe spend does not appear in `/api/logs` or `/api/analytics` because probes are not request-logged.
+- **Logged credits and cost come from different sources.** `creditsUsed` is extracted from provider response bodies (Firecrawl `creditsUsed`, Tavily and generic `usage.credits`, and similar keys), and SerpApi sets it to `1` per successful routed search; `costUsd` comes from `costDollars.total` for Exa when present, and fixed estimates for DeepSeek (`$0.00075`) and OpenCode (`$0.01`) per successful routed search. Tavily never sets `costUsd`. Failed requests and responses with no numeric credit field stay `null`; analytics sums treat `null` as 0. Normalized v2 search envelopes set `creditsUsed: 0` when an adapter omits it, so DeepSeek, OpenCode, and Exa v2 or `/api/search` rows log `creditsUsed: 0` while v1 rows log `null`.
 - **Generic preset mapping is path-based, not schema-based.** If a provider changes its response shape, update `resultsPath`/`fields`; no code change is needed.
 - **A generic provider with no `search` config is rejected.** Use the `custom` preset or send a complete `search` object.
 - **Capabilities are derived from the adapter, not from config.** Changing `config` does not make a search-only provider handle scrape.

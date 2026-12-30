@@ -218,6 +218,57 @@ describe("provider management API", () => {
     }
   });
 
+  test("Tavily keeps credits across updates and clears them when its key is removed", async () => {
+    const ctx = await createTestContext();
+    const upstream = startMockUpstream();
+    try {
+      const created = await createProvider(ctx, {
+        id: "tavily",
+        type: "tavily",
+        baseUrl: upstream.url,
+        apiKey: "tvly-update-key",
+        priority: 100,
+      });
+      expect(created.status).toBe(201);
+      upstream.setTavilyCredits(700, 2_000);
+
+      const tested = await request(ctx.app, "/api/providers/tavily/test", { method: "POST" });
+      expect(tested.status).toBe(200);
+      const testResult = (await tested.json()) as ProviderTestResult;
+      expect(testResult.ok).toBe(true);
+      expect(testResult.state.creditsRemaining).toBe(700);
+      expect(testResult.state.creditsPlan).toBe(2_000);
+      expect(testResult.state.creditsPeriodEnd).toBeNull();
+      expect(testResult.state.creditsCheckedAt).not.toBeNull();
+
+      const updated = await request(ctx.app, "/api/providers/tavily", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "Tavily Renamed" }),
+      });
+      expect(updated.status).toBe(200);
+      const updatedProvider = (await updated.json()) as Provider;
+      expect(updatedProvider.name).toBe("Tavily Renamed");
+      expect(updatedProvider.creditsRemaining).toBe(700);
+      expect(updatedProvider.creditsPlan).toBe(2_000);
+
+      const cleared = await request(ctx.app, "/api/providers/tavily", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ apiKey: "" }),
+      });
+      expect(cleared.status).toBe(200);
+      const clearedProvider = (await cleared.json()) as Provider;
+      expect(clearedProvider.creditsRemaining).toBeNull();
+      expect(clearedProvider.creditsPlan).toBeNull();
+      expect(clearedProvider.creditsPeriodEnd).toBeNull();
+      expect(clearedProvider.creditsCheckedAt).toBeNull();
+    } finally {
+      upstream.close();
+      ctx.close();
+    }
+  });
+
   test("exposes adapter metadata and presets", async () => {
     const ctx = await createTestContext();
     try {
@@ -228,7 +279,15 @@ describe("provider management API", () => {
         presets?: { id: string }[];
       }[];
       expect(types.map((type) => type.type)).toEqual(
-        expect.arrayContaining(["firecrawl", "deepseek", "opencode", "serapi", "generic"]),
+        expect.arrayContaining([
+          "firecrawl",
+          "deepseek",
+          "opencode",
+          "serapi",
+          "exa",
+          "tavily",
+          "generic",
+        ]),
       );
       const generic = types.find((type) => type.type === "generic");
       expect(generic?.presets?.map((preset) => preset.id)).toEqual(

@@ -4,6 +4,8 @@ import { firecrawlAdapter } from "./firecrawl";
 import { deepseekAdapter } from "./deepseek";
 import { opencodeAdapter } from "./opencode";
 import { serapiAdapter } from "./serapi";
+import { exaAdapter } from "./exa";
+import { tavilyAdapter } from "./tavily";
 import { genericAdapter } from "./generic";
 
 const ADAPTERS: Record<ProviderType, ProviderAdapter> = {
@@ -11,6 +13,8 @@ const ADAPTERS: Record<ProviderType, ProviderAdapter> = {
   deepseek: deepseekAdapter,
   opencode: opencodeAdapter,
   serapi: serapiAdapter,
+  exa: exaAdapter,
+  tavily: tavilyAdapter,
   generic: genericAdapter,
 };
 

@@ -289,7 +289,10 @@ export class ProviderStore {
       : existing.capabilities;
     const enabledChanged = merged.enabled !== existing.enabled;
     const health = enabledChanged && merged.enabled ? "unknown" : existing.health;
-    const keepsCredits = merged.type === "firecrawl" || merged.type === "serapi";
+    const keepsCredits =
+      merged.type === "firecrawl" ||
+      merged.type === "serapi" ||
+      merged.type === "tavily";
     const clearCredits =
       !keepsCredits || input.apiKey === null || input.apiKey === "";
     const clearBilling = typeChanged || input.apiKey !== undefined;
